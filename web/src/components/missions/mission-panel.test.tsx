@@ -42,12 +42,38 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
 describe("Mission conversation context", () => {
+  it("only enables automatic grouping after confirmation and supports review and disabling", async () => {
+    const input = { item_id: "ix", message_id: "x" }
+    const board = { binding: "b1", revision: 0, tasks: [] }
+    vi.mocked(api.get).mockResolvedValue(board)
+    const post = vi.spyOn(api, "post")
+      .mockResolvedValueOnce({ ...board, revision: 2, auto: { mode: "semantic", decisions: [{ input, reason: "引用与任务冲突" }] } })
+      .mockResolvedValueOnce({ ...board, revision: 3, auto: { mode: "off" } })
+    renderWithQuery(<MissionBoard subscriptionId="b" ccId="cc-1" rows={[input]} />)
+    fireEvent.click(screen.getByText("个人任务 · 归单设置"))
+    const mode = await screen.findByLabelText("自动归单策略")
+    expect(mode).toHaveValue("off")
+    fireEvent.change(mode, { target: { value: "semantic" } })
+    expect(screen.getByText(/每小时最多 12 次/)).toBeVisible()
+    expect(post).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText(/确认启用引用优先/))
+    fireEvent.click(await screen.findByText(/归单记录/))
+    expect(screen.getByText("引用与任务冲突")).toBeVisible()
+    fireEvent.click(screen.getByText("手动处理"))
+    expect(screen.getByLabelText("待归单消息")).toHaveValue("x")
+    fireEvent.change(screen.getByLabelText("自动归单策略"), { target: { value: "off" } })
+    fireEvent.click(screen.getByText("确认关闭"))
+    expect(await screen.findByText("自动归单 · 关闭")).toBeVisible()
+    expect(post).toHaveBeenLastCalledWith("/api/missions/assist?subscription_id=b&cc_id=cc-1",
+      { op: "automation", mode: "off", binding: "b1", revision: 2 })
+  })
+
   it("only submits the task key on confirmation and keeps the model result unsaved", async () => {
     const task = { id: "T003", title: "曝光", state: "open", inputs: [{ item_id: "i", message_id: "a" }], note: "旧进展" }
     vi.mocked(api.get).mockResolvedValue({ binding: "v1", revision: 3, tasks: [task] })
     const post = vi.spyOn(api, "post").mockResolvedValue({ summary: "合成摘要" })
     renderWithQuery(<MissionBoard subscriptionId="b" ccId="cc-1" rows={[]} />)
-    fireEvent.click(screen.getByText("手动归单 · 个人任务"))
+    fireEvent.click(screen.getByText("个人任务 · 归单设置"))
     fireEvent.click(await screen.findByText(/T003.*进行中/))
     fireEvent.click(screen.getByText("只读分析"))
     expect(post).not.toHaveBeenCalled()
@@ -74,7 +100,7 @@ describe("Mission conversation context", () => {
       .mockRejectedValueOnce(new Error("conflict"))
     renderWithQuery(<MissionBoard subscriptionId="b" ccId="cc-1" rows={[input, next]} />)
     expect(api.get).not.toHaveBeenCalledWith(path)
-    fireEvent.click(screen.getByText("手动归单 · 个人任务"))
+    fireEvent.click(screen.getByText("个人任务 · 归单设置"))
     fireEvent.change(await screen.findByLabelText("待归单消息"), { target: { value: "a" } })
     fireEvent.change(screen.getByLabelText("任务名称"), { target: { value: "曝光" } })
     expect(post).not.toHaveBeenCalled()
@@ -108,7 +134,7 @@ describe("Mission conversation context", () => {
       return { records: [] }
     })
     renderWithQuery(<MissionObserver subscriptionId="b" />)
-    const toggle = await screen.findByText("任务归属观察与手动归单")
+    const toggle = await screen.findByText("任务归属观察与自动归单")
     fireEvent.click(toggle)
     const select = await screen.findByLabelText("选择观察的 CC")
     expect(screen.queryByText(/cc-2/)).not.toBeInTheDocument()

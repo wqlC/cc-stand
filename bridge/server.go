@@ -5024,6 +5024,7 @@ func (s *Server) runInProcessDaemon(ctx context.Context, daemonGen uint64, react
 	defer s.finishDaemonGeneration(daemonGen, dataDir)
 	defer s.engine.stopTriggerReactionLifecycle(reactionLifecycle)
 	defer s.engine.recoverSemantic(ctx)()
+	defer s.engine.startBoardAutomation(ctx)()
 	defer stopHeartbeat()
 	defer s.engine.startContinuationDelivery(ctx)()
 	slog.Info("cc-stand in-process daemon started", "interval", runtimeConfig.ListenInterval, "config", s.configPath)

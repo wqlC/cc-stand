@@ -8,15 +8,17 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
 // Private to the owner. Never use these notes as cross-Stand MissionRecord
 // context or as a request to execute a turn.
 type missionBoard struct {
-	Binding  string      `json:"binding"`
-	Revision int64       `json:"revision"`
-	Tasks    []boardTask `json:"tasks"`
+	Binding  string           `json:"binding"`
+	Revision int64            `json:"revision"`
+	Tasks    []boardTask      `json:"tasks"`
+	Auto     *boardAutomation `json:"auto,omitempty"`
 }
 
 type boardTask struct {
@@ -41,6 +43,8 @@ type boardChange struct {
 	Note     string     `json:"note"`
 	State    string     `json:"state"`
 	Input    boardInput `json:"input"`
+	Mode     string     `json:"mode,omitempty"`
+	job      *boardJob
 }
 
 var errBoardConflict = errors.New("mission_board_conflict")
@@ -93,8 +97,38 @@ func (e *Engine) accessBoard(ctx context.Context, subID, ccID string, change *bo
 	if change == nil {
 		return board, nil
 	}
-	if change.Binding != binding || board.Revision != change.Revision {
+	if change.Binding != binding || (change.job == nil || change.job.finish) && board.Revision != change.Revision {
 		return nil, errBoardConflict
+	}
+	if change.job != nil {
+		job := change.job
+		if board.Auto == nil || board.Auto.CCID != ccID || !board.Auto.enabled() || ctx.Err() != nil {
+			return nil, errBoardConflict
+		}
+		samples, err := s.observationInputsLocked(ctx, sub, rule)
+		if err != nil {
+			return nil, err
+		}
+		profile, profileErr := agentConfigFrom(e.cfg, deriveCCSub(sub, b), "proxy", e.agents())
+		changed, err := job.step(board, samples, profile, profileErr, time.Now())
+		if err != nil || !changed {
+			return board, err
+		}
+		return saveBoard(ctx, tx, subID, board)
+	}
+	if change.Op == "automation" {
+		if !slices.Contains([]string{"off", "quote", "semantic"}, change.Mode) {
+			return nil, errBoardConflict
+		}
+		if board.Auto == nil {
+			board.Auto = &boardAutomation{CCID: ccID}
+		}
+		if board.Auto.Mode == change.Mode {
+			return board, nil
+		}
+		board.Auto.Mode = change.Mode
+		board.Auto.Since = time.Now().UnixMilli()
+		return saveBoard(ctx, tx, subID, board)
 	}
 	if change.Op == "create" || change.Op == "attach" {
 		samples, err := s.observationInputsLocked(ctx, sub, rule)
@@ -117,6 +151,14 @@ func (e *Engine) accessBoard(ctx context.Context, subID, ccID string, change *bo
 	if err := board.apply(*change); err != nil {
 		return nil, err
 	}
+	if board.Auto != nil {
+		board.Auto.manual(board, *change)
+	}
+	return saveBoard(ctx, tx, subID, board)
+}
+
+func saveBoard(ctx context.Context, tx *sql.Tx, subID string, board *missionBoard) (*missionBoard, error) {
+	binding := board.Binding
 	board.Revision++
 	raw, err := json.Marshal(board)
 	if err != nil {

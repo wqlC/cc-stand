@@ -16,7 +16,7 @@ export function MissionObserver({ subscriptionId }: { subscriptionId: string }) 
   const [open, setOpen] = useState(false)
   return (
     <details className="mb-4 rounded-md border border-border p-3 text-xs" onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary className="cursor-pointer font-medium text-primary">任务归属观察与手动归单</summary>
+      <summary className="cursor-pointer font-medium text-primary">任务归属观察与自动归单</summary>
       {open && <ObservationList key={subscriptionId} subscriptionId={subscriptionId} />}
     </details>
   )

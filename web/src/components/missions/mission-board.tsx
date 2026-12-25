@@ -7,8 +7,17 @@ interface Input { item_id: string; message_id: string }
 interface Row { item_id?: string; message_id: string; group?: string; at_ms?: number }
 const states = { open: "进行中", waiting: "等待补充", done: "已完成", stopped: "已停止" }
 interface Task { id: string; state: keyof typeof states; title: string; note: string; inputs: Input[] }
-interface Board { revision: number; binding: string; tasks: Task[] }
+const modes = { off: "关闭", quote: "仅可信引用", semantic: "引用优先 + AI 语义" }
+type Mode = keyof typeof modes
+interface Decision { input: Input; task?: string; original?: string; reason: string; called_ms?: number }
+interface Board {
+  revision: number
+  binding: string
+  tasks: Task[]
+  auto?: { mode: Mode; decisions?: Decision[]; since_ms: number }
+}
 type Change =
+  | { op: "automation"; mode: Mode }
   | { op: "create"; title: string; input: Input }
   | { op: "attach" | "detach"; task_id: string; input: Input }
   | { op: "note"; task_id: string; note: string }
@@ -35,15 +44,16 @@ export function MissionBoard({ subscriptionId, ccId, rows }: { subscriptionId: s
   const board = query.data
   return (
     <details className="rounded border border-border p-2" onToggle={e => setOpen(e.currentTarget.open)}>
-      <summary className="cursor-pointer font-medium text-primary">手动归单 · 个人任务</summary>
+      <summary className="cursor-pointer font-medium text-primary">个人任务 · 归单设置</summary>
       {open && <>
-        <p className="my-1 text-text-muted">归单只在本机记录。仅确认分析时调用模型，不发群消息，不改变原助手的运行状态。</p>
+        <p className="my-1 text-text-muted">归单不发群消息，不改变原助手的运行状态。请先保存编辑，再刷新查看后台结果。</p>
         {change.isError || query.isError ? (
           <div role="alert">无法确认最新结果，请刷新核对归属和任务状态。
             <button type="button" className={action} onClick={() => { change.reset(); void query.refetch() }}>刷新任务</button>
           </div>
         ) : query.isFetching || !board ? <p>读取任务…</p> : (
           <fieldset disabled={change.isPending}>
+            <button type="button" className={action} onClick={() => void query.refetch()}>刷新任务</button>
             <BoardEditor key={board.binding + ":" + board.revision} board={board} rows={rows} path={path}
               save={body => change.mutate({ ...body, binding: board.binding, revision: board.revision })} />
           </fieldset>
@@ -53,17 +63,63 @@ export function MissionBoard({ subscriptionId, ccId, rows }: { subscriptionId: s
   )
 }
 
+function Automation({ board, save, select }: { board: Board; save: (body: Change) => void; select: (id: string) => void }) {
+  const current = board.auto?.mode ?? "off"
+  const [mode, setMode] = useState<Mode>(current)
+  const decisions = board.auto?.decisions ?? []
+  const focus = useAppStore(s => s.setFocusedInboxId)
+  return (
+    <section className="my-2 space-y-1 border-y border-border py-2">
+      <strong>自动归单 · {modes[current]}</strong>
+      <select aria-label="自动归单策略" className={field} value={mode} onChange={e => setMode(e.target.value as Mode)}>
+        {(Object.keys(modes) as Mode[]).map(key => <option value={key} key={key}>{modes[key]}</option>)}
+      </select>
+      {mode !== "off" && <p>仅处理本 CC 启用后新触发的消息，关闭页面仍运行。可信引用直接关联，冲突留待确认。</p>}
+      {mode === "semantic" && <p className="text-amber-700 dark:text-amber-300">
+        无引用时可能将新消息和最多 3 个任务的标题及首条消息发给代理模型，自动建单或补充。每小时最多 12 次，可能产生费用。
+      </p>}
+      {current !== mode && <button type="button" className={action} onClick={() => save({ op: "automation", mode })}>
+        {mode === "off" ? "确认关闭" : "确认启用" + modes[mode]}
+      </button>}
+      {decisions.length >= 1000 && <p role="alert">已达自动判断记录上限，请改用手动归单。</p>}
+      {decisions.length > 0 && <details>
+        <summary className="cursor-pointer">归单记录 · {decisions.length} 条</summary>
+        <ol className="max-h-56 overflow-auto">
+          {decisions.slice().reverse().map(d => <li key={d.input.message_id} className="border-t border-border py-1">
+            <div className="flex flex-wrap gap-x-2">
+              <strong>{d.task ?? "待确认"}</strong>
+              {d.original && d.original !== d.task && <span>原属 {d.original}</span>}
+              <span>{d.reason}</span>
+              {d.called_ms && <span className="text-text-muted">AI</span>}
+            </div>
+            <button type="button" className={action + " max-w-full truncate"} onClick={() => focus(d.input.item_id)}>{d.input.message_id}</button>
+            {!d.task && <button type="button" className={action + " ml-2"} onClick={() => select(d.input.message_id)}>手动处理</button>}
+          </li>)}
+        </ol>
+      </details>}
+    </section>
+  )
+}
+
 function BoardEditor({ board, rows, save, path }: { board: Board; rows: Row[]; save: (body: Change) => void; path: string }) {
   const focus = useAppStore(s => s.setFocusedInboxId)
   const [message, setMessage] = useState("")
   const [target, setTarget] = useState("")
   const [title, setTitle] = useState("")
+  const [missing, setMissing] = useState(false)
   const used = new Set(board.tasks.flatMap(t => t.inputs.map(i => i.message_id)))
   const available = rows.filter(r => r.item_id && !used.has(r.message_id)).reverse()
   const selected = available.find(r => r.message_id === message)
   const input = selected?.item_id ? { item_id: selected.item_id, message_id: message } : null
   return (
     <div className="space-y-2">
+      <Automation board={board} save={save} select={id => {
+        setMissing(!available.some(r => r.message_id === id))
+        setMessage(id)
+        setTarget("")
+        setTitle("")
+      }} />
+      {missing && !selected && <p>消息已离开当前观察窗口，无法重新归单。</p>}
       {available.length ? <>
         <select className={field} aria-label="待归单消息" value={selected?.message_id ?? ""} onChange={e => setMessage(e.target.value)}>
           <option value="">选择一条未归单的消息</option>

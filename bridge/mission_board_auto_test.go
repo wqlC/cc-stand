@@ -1,0 +1,249 @@
+package bridge
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	agentruntime "github.com/alibaba/cc-stand/agent/runtime"
+	"github.com/alibaba/cc-stand/dingconfig"
+	platformapi "github.com/alibaba/cc-stand/platform"
+)
+
+const createAuto = `{"action":"create","ref":"","confidence":"high","evidence":"计划 71001"}`
+const attachAuto = `{"action":"attach","ref":"C1","confidence":"high","evidence":"计划 71001"}`
+
+func TestMissionBoardAutomaticLifecycle(t *testing.T) {
+	e, sub, _, _, _ := newMissionFlowTestEngine(t)
+	ctx := t.Context()
+	sub.Source = dingconfig.SourceConfig{Type: "group", Target: "g", Profile: "p"}
+	sub.ProxyAgent = "fake-auto"
+	e.cfg.Subscriptions[0] = sub
+	e.cfg.Agents[sub.ProxyAgent] = dingconfig.AgentConfig{Type: sub.ProxyAgent}
+	rule := CCRule{ID: "cc", State: CCStateActive, StandID: "worker", Source: CCSource{Kind: CCSourceConversation, Ref: sub.ID}}
+	e.ccs.byCC = map[string]ccBinding{"cc": {rule: rule}}
+	read := func() *missionBoard {
+		b, err := e.missionBoard(ctx, sub.ID, "cc", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	edit := func(c boardChange) {
+		b := read()
+		c.Binding = b.Binding
+		c.Revision = b.Revision
+		if _, err := e.missionBoard(ctx, sub.ID, "cc", &c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scan := func() {
+		if err := e.scanBoards(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put := func(id, text, quote string) {
+		m := platformapi.Message{ID: id, OpenMessageID: "open" + id, Profile: "p", ConversationID: "g", Content: text, CreateTimeUnixMilli: time.Now().UnixMilli()}
+		if quote != "" {
+			m.QuotedMessage = &platformapi.QuotedMessage{ID: quote}
+		}
+		item := &InboxItem{ID: "i" + id, SubscriptionID: sub.ID, CCID: rule.ID, StandID: rule.StandID, CCStacked: true, CCVersion: ccVersion(rule), TriggeredMessageIDs: []string{id}, Message: m}
+		if err := e.store.UpsertItem(item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls := 0
+	registerTestAgent(t, sub.ProxyAgent, func(opts map[string]any) (agentruntime.Agent, error) {
+		if opts["system_prompt"] != autoInstructions {
+			t.Error("wrong instructions")
+		}
+		calls++
+		reply := attachAuto
+		if calls == 1 {
+			reply = createAuto
+		}
+		return &stubAgent{behaviors: []stubBehavior{{respond: func(prompt string) string {
+			if strings.Contains(prompt, "secret") || strings.Contains(prompt, sub.ID) {
+				t.Error("private context escaped")
+			}
+			return reply
+		}}}}, nil
+	})
+	put("old", "历史 secret", "")
+	scan()
+	if read().Revision != 0 || calls != 0 {
+		t.Fatal("default on")
+	}
+	edit(boardChange{Op: "automation", Mode: "semantic"})
+	time.Sleep(3 * time.Millisecond)
+	put("a", "计划 71001 没曝光", "")
+	scan()
+	b := read()
+	if calls != 1 || len(b.Tasks) != 1 || len(b.Auto.Decisions) != 1 || b.Tasks[0].Inputs[0].MessageID != "a" {
+		t.Fatalf("create: %+v calls %d", b, calls)
+	}
+	id := b.Tasks[0].ID
+	edit(boardChange{Op: "note", TaskID: id, Note: "secret"})
+	edit(boardChange{Op: "state", TaskID: id, State: "waiting"})
+	put("b", "从九点开始", "opena")
+	scan()
+	if calls != 1 || read().Tasks[0].State != "open" {
+		t.Fatal("trusted quote")
+	}
+	put("c", "计划 71001 到现在都没量", "")
+	scan()
+	put("d", "计划 82002 消耗异常", "a")
+	scan()
+	scan()
+	b = read()
+	if calls != 2 || len(b.Tasks[0].Inputs) != 3 || len(b.Auto.Decisions) != 4 || b.Auto.Decisions[3].Task != "" {
+		t.Fatalf("routing: %+v calls %d", b.Auto, calls)
+	}
+	edit(boardChange{Op: "detach", TaskID: id, Input: boardInput{"ic", "c"}})
+	dir := e.store.dataDir
+	if err := e.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	e.store = store
+	scan()
+	if calls != 2 || len(read().Tasks[0].Inputs) != 2 || read().Auto.Decisions[2].Original != id {
+		t.Fatal("correction lost")
+	}
+	put("e", "计划 71001 补充", "")
+	job := &boardJob{}
+	request := boardChange{Binding: b.Binding, job: job}
+	claimed, err := e.missionBoard(ctx, sub.ID, "cc", &request)
+	if err != nil || job.payload == nil {
+		t.Fatal("reservation", err)
+	}
+	scan()
+	if calls != 2 {
+		t.Fatal("reservation repeated")
+	}
+	edit(boardChange{Op: "automation", Mode: "off"})
+	job.finish = true
+	job.answer = attachAuto
+	request.Revision = claimed.Revision
+	if _, err = e.missionBoard(ctx, sub.ID, "cc", &request); err != errBoardConflict {
+		t.Fatal("late result accepted")
+	}
+	put("f", "继续", "a")
+	scan()
+	if len(read().Tasks[0].Inputs) != 2 || calls != 2 {
+		t.Fatal("off")
+	}
+	stop := e.startBoardAutomation(context.Background())
+	stop()
+}
+
+func TestMissionBoardBatchStopsAtReservation(t *testing.T) {
+	b := &missionBoard{Auto: &boardAutomation{Mode: "semantic", Since: 10}, Tasks: []boardTask{
+		{ID: "T1", Title: "计划 71001", State: "waiting", Inputs: []boardInput{{"ia", "a"}}},
+	}}
+	samples := []MissionSample{
+		{ID: "a", itemID: "ia", Text: "计划 71001 没曝光", AtMS: 1},
+		{ID: "d", itemID: "id", Text: "核对过了", QuoteID: "c", AtMS: 40},
+		{ID: "c", itemID: "ic", Text: "计划 71001 补充", AtMS: 30},
+		{ID: "b", itemID: "ib", Text: "早上开始", QuoteID: "a", AtMS: 20},
+	}
+	advance := func(job *boardJob) {
+		t.Helper()
+		changed, err := job.step(b, samples, dingconfig.AgentConfig{}, nil, time.Now())
+		if err != nil || !changed {
+			t.Fatal("no progress", err)
+		}
+	}
+	j := &boardJob{}
+	advance(j)
+	if j.payload == nil || j.input.MessageID != "c" || len(b.Auto.Decisions) != 2 || len(b.Tasks[0].Inputs) != 2 {
+		t.Fatal("batch crossed model reservation")
+	}
+	j.finish, j.answer = true, attachAuto
+	advance(j)
+	if len(b.Auto.Decisions) != 2 || len(b.Tasks[0].Inputs) != 3 {
+		t.Fatal("model return processed another message")
+	}
+	advance(&boardJob{})
+	if b.Auto.Decisions[2].Task != "T1" || len(b.Tasks[0].Inputs) != 4 {
+		t.Fatal("follow-up lost its anchor")
+	}
+}
+
+func TestMissionBoardAutoGuards(t *testing.T) {
+	base := MissionSample{ID: "a", itemID: "ia", OpenID: "open", Text: "支付网关超时", AtMS: 3}
+	input := MissionSample{ID: "b", itemID: "ib", Text: "支付网关刚恢复", AtMS: 4}
+	task := boardTask{ID: "T", Title: "支付网关", State: "waiting", Inputs: []boardInput{{"ia", "a"}}}
+	route := func(mode string, tasks []boardTask, samples ...MissionSample) boardRoute {
+		return prepareBoardRoute(&missionBoard{Auto: &boardAutomation{Mode: mode}, Tasks: tasks}, samples, boardInput{"ib", "b"})
+	}
+	tasks := []boardTask{task}
+	if r := route("quote", tasks, base, input); r.payload != nil || r.task != "" {
+		t.Fatal("quote-only mode admitted semantic inference")
+	}
+	r := route("semantic", tasks, base, input)
+	if r.payload == nil {
+		t.Fatal("missing named component")
+	}
+	r.classify(strings.Replace(attachAuto, "计划 71001", "支付网关", 1))
+	if r.task != "T" {
+		t.Fatal("named component not matched")
+	}
+	if r := route("semantic", []boardTask{task, task, task, task}, base, input); r.payload != nil {
+		t.Fatal("too many candidates")
+	}
+	input.QuoteID = "open"
+	duplicate := MissionSample{ID: "open", itemID: "other"}
+	if r := route("semantic", tasks, base, input, duplicate); r.payload != nil || r.task != "" {
+		t.Fatal("non-unique alias accepted")
+	}
+	if r := route("quote", tasks, base, input); r.task != "T" || r.payload != nil {
+		t.Fatal("verified quote failed")
+	}
+	tasks[0].State = "stopped"
+	if r := route("semantic", tasks, base, input); r.payload != nil || r.task != "" {
+		t.Fatal("stopped task resumed")
+	}
+}
+
+func TestMissionBoardRouteSafety(t *testing.T) {
+	b := &missionBoard{Auto: &boardAutomation{Mode: "semantic", Since: 1}, Tasks: []boardTask{{ID: "a", Title: "计划 71001", State: "open", Inputs: []boardInput{{"ia", "a"}}}}}
+	for _, tc := range []struct{ text, quote, raw, want string }{
+		{"计划 71001 还没恢复", "", attachAuto, "a"},
+		{"计划 71001 还没恢复", "", createAuto, ""},
+		{"计划 71001 还没恢复", "", strings.Replace(attachAuto, "high", "low", 1), ""},
+		{"计划 71001 还没恢复", "", strings.Replace(attachAuto, "C1", "C2", 1), ""},
+		{"计划 71001 还没恢复", "", strings.Replace(attachAuto, "71001", "71002", 1), ""},
+		{"计划 71001 还没恢复", "", strings.Replace(attachAuto, "{", `{"send":true,`, 1), ""},
+		{"计划 71001 消耗上涨", "a", "", ""},
+		{"计划 71001 与计划 82002", "a", "", ""},
+		{"不是这个问题", "a", "", ""},
+		{"九点开始", "a", "", "a"},
+		{"九点开始", "missing", "", ""},
+		{"还是不行", "", attachAuto, ""},
+	} {
+		samples := []MissionSample{{ID: "a", itemID: "ia", Text: "计划 71001 无曝光"}, {ID: "x", itemID: "ix", Text: tc.text, QuoteID: tc.quote}}
+		route := prepareBoardRoute(b, samples, boardInput{"ix", "x"})
+		if route.payload != nil {
+			route.classify(tc.raw)
+		}
+		if route.task != tc.want || route.title != "" {
+			t.Errorf("unexpected decision for %q: %q %q", tc.text, route.task, route.title)
+		}
+	}
+	now := time.Now()
+	for i := 0; i < 12; i++ {
+		b.Auto.Decisions = append(b.Auto.Decisions, boardDecision{Input: boardInput{MessageID: fmt.Sprint(i)}, Called: now.UnixMilli()})
+	}
+	job := &boardJob{}
+	changed, err := job.step(b, []MissionSample{{ID: "a", itemID: "ia", Text: "计划 71001 无曝光"}, {ID: "x", itemID: "ix", AtMS: 2, Text: "计划 71001 补充"}}, dingconfig.AgentConfig{}, nil, now)
+	if err != nil || !changed || job.payload != nil || !strings.Contains(b.Auto.Decisions[12].Reason, "上限") {
+		t.Fatal("budget not enforced")
+	}
+}
