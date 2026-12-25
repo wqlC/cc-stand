@@ -11,6 +11,35 @@ import (
 	"time"
 )
 
+func TestMessageEventProfilePinsOnlyDiscoveredOrganization(t *testing.T) {
+	for _, tc := range []struct {
+		name, response, want string
+	}{
+		{"single", `{"success":true,"currentProfile":"org:user","profiles":[{"corpId":"org","status":"active"}]}`, "org"},
+		{"current-only", `{"success":true,"currentProfile":"org:user","profiles":[]}`, ""},
+		{"ambiguous", `{"success":true,"currentProfile":"org:user","profiles":[{"corpId":"org"},{"corpId":"other"}]}`, ""},
+		{"invalid", `{"success":true,"profiles":[{"corpId":"org,other"}]}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := filepath.Join(t.TempDir(), "dws")
+			if err := os.WriteFile(bin, []byte("#!/bin/sh\necho '"+tc.response+"'\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			a := New(map[string]any{"dws_bin": bin})
+			ctx := context.Background()
+			got, err := a.MessageEventProfile(ctx, "")
+			if got != tc.want || (err == nil) != (tc.want != "") {
+				t.Fatalf("selector = %q, err = %v", got, err)
+			}
+			if tc.want != "" {
+				if tags, err := a.configuredProfiles(ctx); err != nil || len(tags) != 1 || tags[0] != "" {
+					t.Fatalf("polling identity changed: %q, %v", tags, err)
+				}
+			}
+		})
+	}
+}
+
 func TestMessageEventsPinProfileAndCloseOwnedConsumer(t *testing.T) {
 	dir := t.TempDir()
 	bin, calls, closed := filepath.Join(dir, "dws"), filepath.Join(dir, "calls"), filepath.Join(dir, "closed")

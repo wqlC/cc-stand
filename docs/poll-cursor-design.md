@@ -11,6 +11,10 @@ OPEN_CID_INVALID，同名群还可能共用派生 ID。存量错误绑定须先�
 
 ## DWS 消息事件提示与轮询降级（L1）
 
+单组织自动发现时轮询沿用空标签，保持历史游标与订阅键稳定。启动 Stream 前若仍得到空标签，
+仅在发现成功且只有一个有效组织时取其显式 corpId，按此组织申请启动保护并固定监听。
+发现关闭、失败或身份不确定时保留轮询，不猜测 current，也不修改任何订阅。
+
 默认 daemon 为每个实际参与轮询的 DWS profile 启动一个常驻 consumer，同时订阅全部单聊和
 全部群聊接收事件，共享 DWS 管理的组织 Stream bus。账号 selector 在启动时解析并固定，
 不能跟随 DWS current。`poll-once` 不启动消费者。平台选项 `message_events: false` 可恢复

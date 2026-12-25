@@ -14,6 +14,11 @@
 `polling fallback active` 表示当前使用 5 秒未读轮询，低频历史补偿仍会运行。
 事件连接需要当前 DWS 版本及账号支持，命令存在不代表已经获得订阅权限。
 
+若出现 `message event profile unresolved`，说明监听启动前无法确定组织。先用
+`dws profile list` 核对登录状态和组织。自动发现只有一个有效组织时，监听会直接固定到
+该组织，原有订阅和进度保持不变。恢复后查看 `message event consumer ready` 和
+`dws event status`，仅有服务端订阅记录不能证明本机已连接。
+
 为避免订阅创建失败后随进程重启反复请求，daemon 在连接 ready 前会保留
 data-dir 下 `message-event-holds/` 的保护文件。遇到 `startup held` 时，先通过官方
 DWS 的 `auth status` 和 `event status` 核对相同 profile 的登录与订阅状态，按返回的

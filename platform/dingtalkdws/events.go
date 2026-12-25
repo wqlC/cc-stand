@@ -28,6 +28,14 @@ type MessageEvent struct {
 // its subscription-creation budget. Blank/current-only identities fail closed.
 func (a *Adapter) MessageEventProfile(ctx context.Context, profile string) (string, error) {
 	selector, err := a.sourceProfile(ctx, platformapi.Source{Profile: strings.TrimSpace(profile)}, Message{})
+	// Single-organization polling deliberately keeps the legacy blank tag.
+	// Pin only the event command, without changing cursor or routing keys.
+	if err == nil && selector == "" && strings.TrimSpace(profile) == "" && !a.singleProfile {
+		active, discoveryErr := a.ActiveProfileSelectors(ctx)
+		if discoveryErr == nil && len(active) == 1 {
+			selector, err = singleProfileSelector(active[0])
+		}
+	}
 	if err != nil || selector == "" {
 		return "", fmt.Errorf("dingtalkdws: event stream requires a resolved explicit profile")
 	}
