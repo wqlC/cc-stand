@@ -38,14 +38,16 @@ const (
 
 // 可匹配字段：只允许 platformapi.Message 上真实存在、且取值稳定的字符串字段。
 const (
-	TriggerMatchFieldContent        = "content"
-	TriggerMatchFieldSender         = "sender"
-	TriggerMatchFieldSenderUserID   = "sender_user_id"
-	TriggerMatchFieldSenderOpenID   = "sender_open_id"
-	TriggerMatchFieldConversationID = "conversation_id"
-	TriggerMatchFieldOpenMessageID  = "open_message_id"
-	TriggerMatchFieldPlatform       = "platform"
-	TriggerMatchFieldProfile        = "profile"
+	TriggerMatchFieldContent      = "content"
+	TriggerMatchFieldSender       = "sender"
+	TriggerMatchFieldSenderUserID = "sender_user_id"
+	TriggerMatchFieldSenderOpenID = "sender_open_id"
+	// TriggerMatchFieldMentionedOpenIDs 表示本条消息真实提及的人员 Open ID 列表。
+	TriggerMatchFieldMentionedOpenIDs = "mentioned_open_ids"
+	TriggerMatchFieldConversationID   = "conversation_id"
+	TriggerMatchFieldOpenMessageID    = "open_message_id"
+	TriggerMatchFieldPlatform         = "platform"
+	TriggerMatchFieldProfile          = "profile"
 )
 
 // TriggerMatchFields 是 field 的全部合法取值，按文档顺序。
@@ -55,6 +57,7 @@ func TriggerMatchFields() []string {
 		TriggerMatchFieldSender,
 		TriggerMatchFieldSenderUserID,
 		TriggerMatchFieldSenderOpenID,
+		TriggerMatchFieldMentionedOpenIDs,
 		TriggerMatchFieldConversationID,
 		TriggerMatchFieldOpenMessageID,
 		TriggerMatchFieldPlatform,
@@ -339,6 +342,9 @@ func validateTriggerMatchLeaf(node *TriggerMatch, path string, count *int) error
 	}
 	if field == "" {
 		field = TriggerMatchFieldContent
+	}
+	if field == TriggerMatchFieldMentionedOpenIDs && node.In == nil {
+		return fmt.Errorf("%s: mentioned_open_ids only supports in", path)
 	}
 
 	switch {

@@ -14,6 +14,7 @@ import { newCCId, useCCList } from "@/api/stands"
 import { formatTime } from "@/lib/time"
 import { useAppStore } from "@/stores/app-store"
 import { ActionsField, OutboundField, outboundLabel, TriggerFields, triggerError } from "./DelegationFields"
+import { AdvancedTrigger, advancedError } from "./AdvancedTrigger"
 import { usePendingActivityCount } from "./activity"
 import type { ConversationSideTab } from "./ConversationSidePanel"
 import { DelegationLeading, DelegationRow, DelegationSection, delegationMeta } from "./CcStand"
@@ -151,7 +152,8 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
   const ruleStand = stands.find(stand => stand.id === draft?.standIds[0])
   const words = draft?.keywords.split(/[,，、\n]/).map(word => word.trim()).filter(Boolean) ?? []
   const existing = draft?.id === takeover?.id || rules.some(rule => rule.id === draft?.id)
-  const canSave = Boolean(draft?.standIds.length) && !!draft && !triggerError(draft)
+  const advanced = draft?.advanced === undefined ? draft?.raw?.when?.trigger_match : draft.advanced
+  const canSave = Boolean(draft?.standIds.length) && !!draft && !triggerError(draft) && !advancedError(advanced)
   const standsOf = (ids: string[]) => stands.filter(stand => ids.includes(stand.id))
   const allowed: DelegationAction[] = draft?.allowedActions ?? delegationActions.map(({ value }) => value)
   const targetStandId = draft?.standIds[0]
@@ -280,6 +282,11 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
               <TriggerFields name={conditionId} group={group} value={draft}
                 reactions={isTakeover ? (reactions ? [reactions.random_value, ...reactions.emojis] : []) : undefined}
                 onChange={change => setDraft({ ...draft, ...change })} />
+              <AdvancedTrigger key={draft.id} subscriptionId={subscription.id} value={advanced} group={group}
+                onTemplate={!advanced && group && draft.condition === "mention" && !draft.smartEnabled ? value =>
+                  setDraft({ ...draft, condition: "all", advanced: value }) : undefined}
+                onChange={value => setDraft({ ...draft, advanced: value })} />
+              {draft.advanced === null && <p className="text-xs text-text-secondary">已移除高级规则，保存后只按上方设置触发。请检查是否会扩大范围。</p>}
               {pluginTriggerLabels.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs">
                   <span className="text-text-muted">已装插件触发器：</span>

@@ -1,0 +1,80 @@
+package bridge
+
+import (
+	"encoding/json"
+	"math"
+	"net/http"
+
+	"github.com/alibaba/cc-stand/bridge/checkpoint"
+	"github.com/alibaba/cc-stand/dingconfig"
+	platformapi "github.com/alibaba/cc-stand/platform"
+	"github.com/alibaba/cc-stand/platform/dingtalkdws"
+)
+
+// Only the console owner can sample a conversation. Never fetch missing
+// history or enqueue anything. Return no raw platform payload or attachment.
+func (s *Server) handleCCTriggerPreview(w http.ResponseWriter, r *http.Request) (any, error) {
+	if r.Method != http.MethodPost {
+		return nil, methodNotAllowed()
+	}
+	if err := s.checkManagement(r, checkpoint.OpCCTriggerPreview); err != nil {
+		return nil, err
+	}
+	var req struct {
+		SubscriptionID string                   `json:"subscription_id"`
+		Match          *dingconfig.TriggerMatch `json:"trigger_match"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		return nil, httpError{status: 400, msg: "无法读取高级条件"}
+	}
+	if err := dingconfig.ValidateTriggerMatch(req.Match); err != nil {
+		return nil, httpError{status: 400, msg: err.Error()}
+	}
+	sub, ok := s.engine.rawSubscription(req.SubscriptionID)
+	if !ok {
+		return nil, httpError{status: 404, msg: "对话不存在"}
+	}
+	msgs, err := s.engine.store.readTimeline(r.Context(), sub.ID, HistoryRange{0, math.MaxInt64}, math.MaxInt64, 50)
+	if err != nil {
+		return nil, err
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	rows := make([]map[string]any, 0, len(msgs))
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
+		text := []rune(m.Content)
+		if len(text) > 160 {
+			text = append(text[:160], '…')
+		}
+		row := map[string]any{
+			"id": m.ID, "sender": m.Sender, "sender_id": m.SenderOpenID,
+			"mentions": dingtalkdws.MentionedOpenIDs(m), "time": m.CreateTimeUnixMilli, "text": string(text),
+		}
+		if req.Match != nil {
+			match, reason := s.engine.evaluateTriggerNode(*req.Match, m, false)
+			row["matched"] = match && reason == ""
+			row["checks"] = s.engine.previewTriggerChecks(nil, *req.Match, m)
+		}
+		rows = append(rows, row)
+	}
+	return rows, nil
+}
+
+// Explain even the leaves skipped by short-circuit evaluation, in form order.
+// The authoritative verdict remains evaluateTriggerNode above.
+func (e *Engine) previewTriggerChecks(out []bool, node dingconfig.TriggerMatch, m platformapi.Message) []bool {
+	children := node.All
+	if children == nil {
+		children = node.Any
+	}
+	if children == nil {
+		match, reason := e.evaluateTriggerCondition(node, m, false)
+		return append(out, match && reason == "")
+	}
+	for _, child := range children {
+		out = e.previewTriggerChecks(out, child, m)
+	}
+	return out
+}

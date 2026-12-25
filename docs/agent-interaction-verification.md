@@ -1,5 +1,12 @@
 # 智能体核心交互变更验证规范
 
+## P6 对话高级条件（确定性门禁 L1）
+
+`TestAdvancedCCTrigger` 对照历史预览、普通触发和语义前置判断，检查缺失提及、伪造文本、
+字段损坏、同一条消息上的多个关键词和预览无副作用。`TestAdvancedCCTriggerRoundTrip`
+使用临时库验证保存、重新加载、真实提及与嵌套条件。前端测试核对预览请求与 CC 保存的条件树一致。
+在真实本地历史上只执行只读预览，不重投消息或运行模型。该变化不扩展模型输入、工具或发送权限。
+
 ## CC 的 Codex 写锁恢复（L2）
 
 L1 通过 TestWriterBusyRequiresExactResumeRejection 校验恢复方法、错误码和线程标识。

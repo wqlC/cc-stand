@@ -5,6 +5,13 @@ import type { ConversationTrigger } from "./stands"
 
 const conversation = { name: "产品评审", trigger_scope: undefined, trigger_keywords: null, reaction_emoji: undefined }
 
+it("retains nested advanced rules until explicitly removed", () => {
+  const advanced = { all: [{ field: "sender_open_id", not_in: ["x"] }, { any: [{ contains: "g" }, { contains: "h" }] }] }
+  const shown = ruleToTrigger(rule({ when: { trigger_match: advanced, trigger_scope: "all" } }))
+  expect(triggerToRule(shown, "sub-1").when?.trigger_match).toEqual(advanced)
+  expect(triggerToRule({ ...shown, advanced: null }, "sub-1").when).toEqual({ trigger_scope: "all" })
+})
+
 function rule(patch: Partial<CCRule> = {}): CCRule {
   return { id: "cc_1", stand_id: "review", folder: "产品评审", state: "active", source: { kind: "conversation", ref: "sub-1" }, ...patch }
 }

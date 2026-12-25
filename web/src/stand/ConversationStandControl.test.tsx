@@ -436,6 +436,36 @@ describe("ConversationStandPanel with the conversation's own unnamed Stand", () 
 })
 
 describe("ConversationStandPanel adding a stacked CC", () => {
+  it("edits, previews and saves a group whitelist with real mentions and three required words", async () => {
+    const { post, put } = backend()
+    const row = { id: "one", sender_id: "A", sender: "小林", text: "g h i", mentions: ["D"], time: 1000 }
+    post.mockResolvedValueOnce([row]).mockResolvedValueOnce([{ ...row, matched: true, checks: [true, true, true, true, true] }])
+    const { user } = mount(<ConversationStandPanel subscription={group} />)
+    await user.click(await screen.findByRole("button", { name: "CC 给 Stand" }))
+    await user.click(await screen.findByRole("radio", { name: "值班助手" }))
+    await user.click(screen.getByRole("button", { name: /替换 @ 我/ }))
+    expect(radio("规则条件", "收到新消息时")).toBeChecked()
+    expect(saveButton()).toBeDisabled()
+    const ids = screen.getAllByLabelText("人员 Open ID")
+    await user.type(ids[0], "A,B,C")
+    await user.type(ids[1], "D，E，F")
+    await user.type(screen.getByLabelText("正文包含"), "g")
+    for (const keyword of ["h", "i"]) {
+      await user.click(screen.getByRole("button", { name: "添加条件" }))
+      await user.type(screen.getAllByLabelText("正文包含").at(-1)!, keyword)
+    }
+    await user.click(screen.getByRole("button", { name: "测试高级规则" }))
+    expect(await screen.findByText("命中 1 / 1 条")).toBeInTheDocument()
+    await user.click(screen.getByText(/小林 · g h i/))
+    expect(screen.getByText("通过 · 5. 正文包含「i」")).toBeVisible()
+    const match = { all: [{ field: "sender_open_id", in: ["A", "B", "C"] },
+      { field: "mentioned_open_ids", in: ["D", "E", "F"] }, { contains: "g" }, { contains: "h" }, { contains: "i" }] }
+    expect(post).toHaveBeenLastCalledWith("/api/cc-trigger-preview", { subscription_id: group.id, trigger_match: match })
+    expect(put).not.toHaveBeenCalled()
+    await user.click(saveButton())
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    expect((put.mock.calls[0][1] as CCRule).when).toEqual({ trigger_scope: "others", trigger_match: match })
+  })
   it("adds a group CC from the ＋Stand button: 保存 waits for a Stand, the default trigger is 有人 @ 我, no takeover flag", async () => {
     const { put } = backend()
     const { user } = mount(<ConversationStandPanel subscription={group} />)

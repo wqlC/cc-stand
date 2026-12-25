@@ -103,11 +103,12 @@ export function triggerToRule(trigger: ConversationTrigger, subscriptionId: stri
     && (!trigger.smartEnabled || shown.description === trigger.description) && shown.condition === trigger.condition && sameList(shown.keywords, trigger.keywords)
     && (shown.senderScope ?? "others") === (trigger.senderScope ?? "others") && (shown.reaction ?? "") === (trigger.reaction ?? "")
   const keywords = trigger.ruleEnabled === false ? [] : trigger.condition === "mention" ? [meToken] : trigger.condition === "keywords" ? trigger.keywords : []
-  const when: CCWhen = sameWhen ? raw!.when ?? {} : {
+  const match = trigger.advanced === undefined ? raw?.when?.trigger_match : trigger.advanced
+  const when: CCWhen = sameWhen && trigger.advanced === undefined ? raw!.when ?? {} : {
     trigger_scope: trigger.senderScope ?? "others",
     ...(trigger.smartEnabled ? { semantic_trigger: { description: trigger.description?.trim() ?? "" } } : {}),
     ...(keywords.length ? { trigger_keywords: keywords } : {}),
-    ...(raw?.when?.trigger_match != null ? { trigger_match: raw.when.trigger_match } : {}),
+    ...(match != null ? { trigger_match: match } : {}),
     ...(trigger.reaction ? { reaction_emoji: trigger.reaction } : {}),
   }
   // 界面上五组都勾着且没有单独选插件动作时和「全部允许」是一回事

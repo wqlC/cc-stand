@@ -86,6 +86,8 @@ export type ConversationTrigger = {
   routes?: RouteDecision[]
   /** 后端的原始记录；保存时界面没改的部分照原样写回 */
   raw?: CCRule
+  /** 本次编辑的结构化条件。undefined 沿用原始记录，null 明确移除。 */
+  advanced?: unknown
 }
 
 export type SenderScope = "others" | "all" | "me" | "none"
@@ -111,11 +113,13 @@ export function nextStandCharacter(stands: Pick<Stand, "character">[]) {
 
 export const senderScopeLabels: Record<SenderScope, string> = { others: "他人", all: "所有人", me: "仅自己", none: "暂不触发" }
 
-export function conversationTriggerLabel(trigger: Pick<ConversationTrigger, "condition" | "keywords" | "senderScope" | "ruleEnabled" | "smartEnabled">) {
+export function conversationTriggerLabel(trigger: Pick<ConversationTrigger, "condition" | "keywords" | "senderScope" | "ruleEnabled" | "smartEnabled" | "advanced" | "raw">) {
   const rule = trigger.condition === "mention" ? "有人 @ 我时"
     : trigger.condition === "keywords" ? `包含关键词：${trigger.keywords.join("、")}` : "收到新消息时"
   const what = trigger.ruleEnabled === false ? "语义匹配" : rule + (trigger.smartEnabled ? " 或语义匹配" : "")
-  return trigger.senderScope && trigger.senderScope !== "others" ? `${what} · ${senderScopeLabels[trigger.senderScope]}` : what
+  const advanced = trigger.advanced === undefined ? trigger.raw?.when?.trigger_match : trigger.advanced
+  const label = advanced && trigger.condition === "all" && !trigger.smartEnabled ? "高级规则" : what
+  return trigger.senderScope && trigger.senderScope !== "others" ? `${label} · ${senderScopeLabels[trigger.senderScope]}` : label
 }
 
 /** 外观里的「处理过程」：气泡里的处理过程（ACP 事件流）默认收起还是展开。只改显示，存在本机。 */

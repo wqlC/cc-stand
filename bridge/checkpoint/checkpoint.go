@@ -62,6 +62,7 @@ const (
 	OpScheduleWrite             Operation = "schedule.write"
 	OpRoundControl              Operation = "round.control" // 批准、拒绝、对账、重跑、中断等对轮次的处置
 	OpCCWrite                   Operation = "cc.write"
+	OpCCTriggerPreview          Operation = "cc.trigger_preview"
 	OpCCDelete                  Operation = "cc.delete"
 	OpCCDefaultsWrite           Operation = "cc.defaults.write"
 	OpStandWrite                Operation = "stand.write"
@@ -104,6 +105,7 @@ var policies = map[Operation]Policy{
 	OpScheduleWrite:             OwnerOrGlobalAgent,
 	OpRoundControl:              OwnerOrGlobalAgent,
 	OpCCWrite:                   OwnerOrGlobalAgent,
+	OpCCTriggerPreview:          OwnerOnly,
 	OpCCDelete:                  OwnerOrGlobalAgent,
 	OpCCDefaultsWrite:           OwnerOrGlobalAgent,
 	OpStandWrite:                OwnerOrGlobalAgent,

@@ -8,6 +8,7 @@ import (
 
 	"github.com/alibaba/cc-stand/dingconfig"
 	platformapi "github.com/alibaba/cc-stand/platform"
+	"github.com/alibaba/cc-stand/platform/dingtalkdws"
 )
 
 // 结构化触发条件（trigger_match）在进 Proxy（LLM）之前的廉价过滤：只用已摄取
@@ -94,6 +95,16 @@ func (e *Engine) evaluateTriggerNode(node dingconfig.TriggerMatch, msg platforma
 }
 
 func (e *Engine) evaluateTriggerCondition(node dingconfig.TriggerMatch, msg platformapi.Message, verifiedMention bool) (bool, string) {
+	if strings.TrimSpace(node.Field) == dingconfig.TriggerMatchFieldMentionedOpenIDs {
+		for _, id := range dingtalkdws.MentionedOpenIDs(msg) {
+			for _, expected := range node.In {
+				if id != "" && id == strings.TrimSpace(expected) {
+					return true, ""
+				}
+			}
+		}
+		return false, ""
+	}
 	value, known := triggerMatchFieldValue(msg, node.Field)
 	if !known {
 		return false, "unknown field " + node.Field

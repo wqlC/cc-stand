@@ -767,6 +767,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/plugins", s.json(s.handlePlugins))
 	mux.HandleFunc("/api/plugins/", s.json(s.handlePluginRoute))
 	mux.HandleFunc("/api/cc", s.json(s.handleCC))
+	mux.HandleFunc("/api/cc-trigger-preview", s.json(s.handleCCTriggerPreview))
 	mux.HandleFunc("/api/cc/", s.json(s.handleCCByID))
 	mux.HandleFunc("/api/cc-defaults", s.json(s.handleCCDefaults))
 	mux.HandleFunc("/api/cc-defaults/", s.json(s.handleCCDefaultByKind))

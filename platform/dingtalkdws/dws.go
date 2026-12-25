@@ -3434,6 +3434,29 @@ func parseMessageCreateTime(value string) time.Time {
 	return time.Time{}
 }
 
+// MentionedOpenIDs reads only the platform's top-level mention list. Archived
+// and freshly decoded messages use the same evidence, never display text.
+func MentionedOpenIDs(msg Message) []string {
+	if msg.Platform != "" && msg.Platform != "dingtalkdws" {
+		return nil
+	}
+	switch raw := msg.Raw["atOpenDingTalkIds"].(type) {
+	case []string:
+		return raw
+	case []any:
+		ids := make([]string, 0, len(raw))
+		for _, item := range raw {
+			id, ok := item.(string)
+			if !ok {
+				return nil
+			}
+			ids = append(ids, id)
+		}
+		return ids
+	}
+	return nil
+}
+
 // HasSecondPrecision reports whether history supplied only a wall-clock
 // second. A numeric timestamp ending in 000 is still an exact timestamp.
 func HasSecondPrecision(msg Message) bool {
