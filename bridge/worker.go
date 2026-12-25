@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -150,10 +151,10 @@ func (e *Engine) acceptMessage(sub dingconfig.SubscriptionConfig, msg platformap
 	if action == ccIgnore {
 		return false, nil
 	}
-	return e.queueConversationMessage(sub, msg, verifiedMention, action == ccTrigger, nil), nil
+	return e.queueConversationMessage(sub, msg, verifiedMention, action == ccTrigger, nil)
 }
 
-func (e *Engine) queueConversationMessage(sub dingconfig.SubscriptionConfig, msg platformapi.Message, verifiedMention, shouldTrigger bool, guard *routeBinding) bool {
+func (e *Engine) queueConversationMessage(sub dingconfig.SubscriptionConfig, msg platformapi.Message, verifiedMention, shouldTrigger bool, guard *routeBinding) (bool, error) {
 	shouldReact := sub.Lane == "" && shouldTrigger && e.messageMatchesReactionScope(sub, msg, verifiedMention)
 	if shouldReact && sub.CCID != "" {
 		if t, ok := e.activeCCTakeover(sub.ID); !ok || !t.rule.allows(ActionTypeReact) {
@@ -165,7 +166,7 @@ func (e *Engine) queueConversationMessage(sub dingconfig.SubscriptionConfig, msg
 	w.dropInvalidRoutesLocked()
 	if w.hasInflightMessageLocked(msg) || w.hasInflightTriggerReactionLocked(msg) || (w.lane == "" && e.store.MessageInInbox(sub.ID, msg.ID)) {
 		w.mu.Unlock()
-		return false
+		return false, nil
 	}
 	pendingIndex := -1
 	if msg.ID != "" {
@@ -174,6 +175,20 @@ func (e *Engine) queueConversationMessage(sub dingconfig.SubscriptionConfig, msg
 				pendingIndex = i
 				break
 			}
+		}
+	}
+	// An attachment replay must not transfer an already queued Proxy trigger.
+	if shouldTrigger && !slices.Contains(w.pendingTriggerIDs, msg.ID) {
+		item, owned, err := e.takeTaskInput(sub, msg, guard)
+		if owned || err != nil {
+			if owned && pendingIndex >= 0 {
+				w.pendingMsgs = slices.Delete(w.pendingMsgs, pendingIndex, pendingIndex+1)
+			}
+			w.mu.Unlock()
+			if item != nil {
+				e.emit("inbox_created", item)
+			}
+			return false, err
 		}
 	}
 	if pendingIndex >= 0 {
@@ -189,7 +204,7 @@ func (e *Engine) queueConversationMessage(sub dingconfig.SubscriptionConfig, msg
 				}
 				if old, ok := w.pendingBindings[msg.ID]; ok && old.ID == guard.ID {
 					w.mu.Unlock()
-					return true
+					return true, nil
 				}
 				w.pendingBindings[msg.ID] = *guard
 			}
@@ -214,7 +229,7 @@ func (e *Engine) queueConversationMessage(sub dingconfig.SubscriptionConfig, msg
 	if shouldTrigger && sub.CCID != "" {
 		e.emit("cc_trigger_pending", map[string]string{"subscription_id": sub.ID})
 	}
-	return true
+	return true, nil
 }
 
 // messageTriggers 判断一条消息是否唤醒这份配置（对话本身或某条 CC）的 agent；
@@ -1063,7 +1078,7 @@ func (w *subWorker) beginRound(itemID string) bool {
 	if !configured || !live.IsEnabled() || w.engine.talkOwnsSource(live) {
 		return false
 	}
-	if item := w.engine.store.Item(itemID); item != nil && item.SteeredTo != "" {
+	if item := w.engine.store.Item(itemID); item != nil && (item.SteeredTo != "" || item.BoardOwner != "") {
 		return false
 	}
 	if w.running[itemID] {

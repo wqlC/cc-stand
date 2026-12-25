@@ -61,6 +61,9 @@ func (s *Server) handleMissionRecords(w http.ResponseWriter, r *http.Request) (a
 				return nil, methodNotAllowed()
 			}
 			query := r.URL.Query()
+			if change != nil && change.Op == "worker" && change.Skill != "" && change.Skill != reviewKey && !change.Takeover {
+				return nil, httpError{status: 409, msg: "业务 Skill 需要先开启自动归单，再确认任务接管"}
+			}
 			if change != nil && change.Op == "report" {
 				return s.engine.boardReport(r.Context(), query.Get("subscription_id"), query.Get("cc_id"), *change)
 			}

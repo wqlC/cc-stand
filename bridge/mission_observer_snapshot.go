@@ -74,6 +74,7 @@ func (s *Store) observationInputsLocked(ctx context.Context, sub dingconfig.Subs
 				continue
 			}
 			sample := MissionSample{ID: m.ID, OpenID: m.OpenMessageID, AtMS: cmp.Or(m.CreateTimeUnixMilli, item.CreatedAt.UnixMilli()), Text: m.Content, itemID: item.ID}
+			sample.owner = item.BoardOwner
 			if q := m.QuotedMessage; q != nil {
 				sample.QuoteID, sample.QuoteText = q.ID, q.Content
 				sample.ambiguous = q.ID == ""

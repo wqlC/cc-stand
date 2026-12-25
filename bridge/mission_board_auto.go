@@ -220,7 +220,14 @@ func (j *boardJob) stepOne(b *missionBoard, samples []MissionSample, profile din
 	var next *MissionSample
 	for i := range samples {
 		m := &samples[i]
-		if seen[m.ID] || m.AtMS <= a.Since || m.AtMS > now.UnixMilli() {
+		if b.takesOver() {
+			if m.owner != b.Worker.Owner {
+				continue
+			}
+		} else if m.owner != "" || m.AtMS <= a.Since || m.AtMS > now.UnixMilli() {
+			continue
+		}
+		if seen[m.ID] {
 			continue
 		}
 		if next == nil || m.AtMS < next.AtMS || m.AtMS == next.AtMS && m.ID < next.ID {

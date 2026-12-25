@@ -1,5 +1,9 @@
 # SQLite 持久化层设计
 
+[P5 接管](mission-takeover-design.md)在任务板 worker.owner 和 inbox 的 board_owner 中保留同一代标记。
+没有新表或必填字段。原轮次以 ignored 保存，参与原有消息去重与终态逐出。纯规则叠加 CC
+沿用确定性轮次 ID。撤销接管不更改历史输入的处理权。
+
 [任务执行](mission-worker-design.md)复用 mission_boards 的 JSON，worker 和任务 run 均可缺省。
 输入关联与排队原子提交。领取和完成分别提交，进程执行期间不占用事务。只保存最新一轮状态、
 摘要和候选回复，程序内容不入库。送审之后的记录由原投递链路独立持有。

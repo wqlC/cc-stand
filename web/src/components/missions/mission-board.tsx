@@ -9,7 +9,7 @@ const states = { open: "进行中", waiting: "等待补充", done: "已完成", 
 const runStates = {
   queued: "排队中", running: "执行中", scheduled: "等待复查", waiting: "等待补充", done: "已有结果",
   cancelled: "已取消", interrupted: "已中断，请核对后再运行", failed: "执行失败，请核对程序或模型",
-  blocked: "已阻止，请检查 Skill 版本、任务材料和权限",
+  blocked: "已阻止，请检查最新消息是否由本次接管、Skill 版本和任务材料",
 }
 interface Run { status: keyof typeof runStates; attempt: number; due_ms?: number; summary?: string; reply?: string; skill: string }
 interface Task { id: string; state: keyof typeof states; title: string; note: string; inputs: Input[]; run?: Run }
@@ -20,12 +20,12 @@ interface Board {
   revision: number
   binding: string
   tasks: Task[]
-  worker?: { skill: string; follow: boolean; calls?: number[] }
+  worker?: { skill: string; follow: boolean; owner?: string; calls?: number[] }
   skills?: { key: string; name: string }[]
   auto?: { mode: Mode; decisions?: Decision[]; since_ms: number }
 }
 type Change =
-  | { op: "worker"; skill: string; follow: boolean }
+  | { op: "worker"; skill: string; follow: boolean; takeover: boolean }
   | { op: "run" | "cancel"; task_id: string }
   | { op: "automation"; mode: Mode }
   | { op: "create"; title: string; input: Input }
@@ -56,7 +56,7 @@ export function MissionBoard({ subscriptionId, ccId, rows }: { subscriptionId: s
     <details className="rounded border border-border p-2" onToggle={e => setOpen(e.currentTarget.open)}>
       <summary className="cursor-pointer font-medium text-primary">个人任务 · 归单设置</summary>
       {open && <>
-        <p className="my-1 text-text-muted">归单不发群消息，不改变原助手的运行状态。请先保存编辑，再刷新查看后台结果。</p>
+        <p className="my-1 text-text-muted">归单不发群消息。请先保存编辑，再刷新查看后台结果。</p>
         {change.isError || query.isError ? (
           <div role="alert">无法确认最新结果，请刷新核对归属和任务状态。
             <button type="button" className={action} onClick={() => { change.reset(); void query.refetch() }}>刷新任务</button>
@@ -82,8 +82,9 @@ function Automation({ board, save, select }: { board: Board; save: (body: Change
     <section className="my-2 space-y-1 border-y border-border py-2">
       <strong>自动归单 · {modes[current]}</strong>
       <select aria-label="自动归单策略" className={field} value={mode} onChange={e => setMode(e.target.value as Mode)}>
-        {(Object.keys(modes) as Mode[]).map(key => <option value={key} key={key}>{modes[key]}</option>)}
+        {(Object.keys(modes) as Mode[]).map(key => <option value={key} key={key} disabled={key === "off" && !!board.worker?.owner}>{modes[key]}</option>)}
       </select>
+      {board.worker?.owner && <p>任务接管中。要关闭自动归单，请先关闭自动执行。</p>}
       {mode !== "off" && <p>仅处理本 CC 启用后新触发的消息，关闭页面仍运行。可信引用直接关联，冲突留待确认。</p>}
       {mode === "semantic" && <p className="text-amber-700 dark:text-amber-300">
         无引用时可能将新消息和最多 3 个任务的标题及首条消息发给代理模型，自动建单或补充。每小时最多 12 次，可能产生费用。
@@ -115,25 +116,39 @@ function WorkerSettings({ board, save }: { board: Board; save: (body: Change) =>
   const current = board.worker?.skill ?? ""
   const [skill, setSkill] = useState(current)
   const [follow, setFollow] = useState(board.worker?.follow ?? false)
+  const owned = !!board.worker?.owner
+  const local = !!skill && skill !== "review-v1"
+  const [exclusive, setExclusive] = useState(owned)
+  const takeover = local || (!!skill && exclusive)
+  const needsRouting = takeover && (!board.auto || board.auto.mode === "off")
   const missing = !!skill && !board.skills?.some(s => s.key === skill)
   return <section className="space-y-1 border-b border-border pb-2">
     <strong>自动执行 Skill · {board.skills?.find(s => s.key === current)?.name ?? (current ? "版本不可用" : "关闭")}</strong>
-    <select className={field} aria-label="自动执行 Skill" value={skill} onChange={e => { setSkill(e.target.value); setFollow(false) }}>
+    <p className="font-medium">{owned ? "当前由任务接管" : current ? "当前与原助手并行" : "当前由原助手处理"}</p>
+    {current && current !== "review-v1" && !owned && <p role="alert">旧配置仍可能重复查询，请确认任务接管或关闭自动执行。</p>}
+    <select className={field} aria-label="自动执行 Skill" value={skill} onChange={e => { setSkill(e.target.value); setFollow(false); setExclusive(owned) }}>
       <option value="">关闭</option>
       {missing && <option disabled value={skill}>请重新选择版本</option>}
       {board.skills?.map(s => <option key={s.key} value={s.key}>{s.name}</option>)}
     </select>
     {skill && <>
-      <p>新建或补充任务会自动运行，包含标题、进展、关联消息和上次摘要。每小时最多执行 12 次，超额等待。原助手仍照常工作。</p>
+      <label className="block"><input type="checkbox" checked={takeover} disabled={local} onChange={e => setExclusive(e.target.checked)} /> 任务接管{local && "（业务 Skill 必选）"}</label>
+      {takeover ? <>
+        <p>本 CC 新命中的群消息只交给任务板，原助手不再处理这些消息。其他 CC 和已开始的工作不受影响。归单不确定或执行失败时请人工核对。</p>
+        {needsRouting && <p role="alert">请先在上方启用并保存自动归单，再选择 Skill。</p>}
+        {board.auto?.mode === "quote" && <p>仅可信引用模式下，首条消息通常需要手动建单。</p>}
+      </> : <p>原助手照常工作，任务板另外做只读研判。</p>}
+      <p>执行材料包含标题、进展、关联消息和上次摘要。每小时最多执行 12 次，超额等待。</p>
       <p className="text-amber-700 dark:text-amber-300">{skill === "review-v1"
         ? "交给代理模型只读研判，可能产生费用。"
         : "本机程序拥有当前账号权限，仅启用已审查的只读程序。"}</p>
       <label className="block"><input type="checkbox" checked={follow} onChange={e => setFollow(e.target.checked)} /> 允许 Skill 请求每隔 15 分钟复查，最多两次</label>
     </>}
-    {(skill !== current || follow !== !!board.worker?.follow) && <>
+    {(skill !== current || follow !== !!board.worker?.follow || takeover !== owned) && <>
       {current && <p>保存将取消未完成的执行和复查。</p>}
-      <button type="button" disabled={missing} className={action} onClick={() => save({ op: "worker", skill, follow })}>
-        {skill ? "确认自动执行" : "关闭自动执行"}
+      {owned && !takeover && <p>保存后，原助手恢复处理新消息，已接管的消息不会自动重放。</p>}
+      <button type="button" disabled={missing || needsRouting} className={action} onClick={() => save({ op: "worker", skill, follow, takeover })}>
+        {takeover ? "确认任务接管" : skill ? "确认自动执行" : "关闭自动执行"}
       </button>
     </>}
   </section>

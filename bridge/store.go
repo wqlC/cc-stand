@@ -1361,6 +1361,10 @@ func (s *Store) UpsertItem(item *InboxItem) error {
 func (s *Store) InsertItem(item *InboxItem) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.insertItemLocked(item)
+}
+
+func (s *Store) insertItemLocked(item *InboxItem) (bool, error) {
 	if _, exists := s.state.Inbox[item.ID]; exists {
 		return false, nil
 	}

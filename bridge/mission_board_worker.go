@@ -13,6 +13,7 @@ import (
 )
 
 type boardWorker struct {
+	Owner    string  `json:"owner,omitempty"` // nonempty only while task takeover is enabled
 	CCID     string  `json:"cc_id"`
 	Skill    string  `json:"skill"`
 	Follow   bool    `json:"follow"`
@@ -35,6 +36,9 @@ func (r *taskRun) busy() bool {
 }
 
 func (b *missionBoard) configureWorker(dir string, rule CCRule, c boardChange) error {
+	if c.Takeover && (c.Skill == "" || b.Auto == nil || !b.Auto.enabled() || b.Auto.CCID != rule.ID) {
+		return errBoardConflict
+	}
 	if c.Skill != "" {
 		if _, ok := getBoardSkill(dir, rule.StandID, c.Skill); !ok {
 			return errBoardConflict
@@ -43,11 +47,17 @@ func (b *missionBoard) configureWorker(dir string, rule CCRule, c boardChange) e
 	if b.Worker == nil {
 		b.Worker = &boardWorker{CCID: rule.ID}
 	}
-	if b.Worker.Skill != c.Skill || b.Worker.Follow != c.Follow {
-		for i := range b.Tasks {
-			if r := b.Tasks[i].Run; r.busy() {
-				r.Status = "cancelled"
-			}
+	if b.Worker.Skill != c.Skill || b.takesOver() != c.Takeover {
+		b.Worker.Owner = ""
+		if c.Takeover {
+			b.Worker.Owner = programNotifyToken()
+		}
+	} else if b.Worker.Follow == c.Follow {
+		return nil
+	}
+	for i := range b.Tasks {
+		if r := b.Tasks[i].Run; r.busy() {
+			r.Status = "cancelled"
 		}
 	}
 	b.Worker.Skill = c.Skill
@@ -124,7 +134,7 @@ func (e *Engine) workBoardLocked(ctx context.Context, tx *sql.Tx, b *missionBoar
 	}
 	r := task.Run
 	sk, ok := getBoardSkill(e.store.dataDir, cc.rule.StandID, cfg.Skill)
-	if !ok || r.Skill != cfg.Skill || task.State == "done" || task.State == "stopped" {
+	if !ok || r.Skill != cfg.Skill || task.State == "done" || task.State == "stopped" || !e.store.ownsLatestLocked(b, task) {
 		r.Status = "blocked"
 		return persistBoard(ctx, tx, sub.ID, b)
 	}

@@ -164,6 +164,8 @@ type InboxItem struct {
 	// plane. Plain Agent output stays private, while an explicit operator request
 	// to publish may still produce an Action Plan under normal send policy.
 	ConsoleOrigin bool `json:"console_origin,omitempty"`
+	// BoardOwner pins an automatic group input to one task takeover generation.
+	BoardOwner string `json:"board_owner,omitempty"`
 	// OwnerCommand identifies a verified self-authored IM command. It does not
 	// change ConsoleOrigin or grant additional outbound permissions.
 	OwnerCommand *OwnerCommand `json:"owner_command,omitempty"`

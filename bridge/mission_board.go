@@ -51,6 +51,7 @@ type boardChange struct {
 	work     *taskWork
 	Skill    string `json:"skill,omitempty"`
 	Follow   bool   `json:"follow,omitempty"`
+	Takeover bool   `json:"takeover,omitempty"`
 }
 
 var errBoardConflict = errors.New("mission_board_conflict")
@@ -141,6 +142,9 @@ func (e *Engine) accessBoard(ctx context.Context, subID, ccID string, change *bo
 		return saveBoard(ctx, tx, subID, board)
 	}
 	if change.Op == "automation" {
+		if change.Mode == "off" && board.takesOver() {
+			return nil, errBoardConflict
+		}
 		if !slices.Contains([]string{"off", "quote", "semantic"}, change.Mode) {
 			return nil, errBoardConflict
 		}

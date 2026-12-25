@@ -68,15 +68,43 @@ describe("Mission conversation context", () => {
       { op: "automation", mode: "off", binding: "b1", revision: 2 })
   })
 
+  it("requires routing before takeover and restores proxy only after confirmation", async () => {
+    const board = { binding: "v1", revision: 2, tasks: [], skills: [{ key: "local@123", name: "local" }] }
+    vi.mocked(api.get).mockResolvedValue(board)
+    const post = vi.spyOn(api, "post")
+      .mockResolvedValueOnce({ ...board, revision: 3, auto: { mode: "quote" } })
+      .mockResolvedValueOnce({ ...board, revision: 4, auto: { mode: "quote" }, worker: { skill: "local@123", owner: "gen", follow: false } })
+      .mockResolvedValueOnce({ ...board, revision: 5, auto: { mode: "quote" } })
+    renderWithQuery(<MissionBoard subscriptionId="b" ccId="cc-1" rows={[]} />)
+    fireEvent.click(screen.getByText("个人任务 · 归单设置"))
+    fireEvent.change(await screen.findByLabelText("自动执行 Skill"), { target: { value: "local@123" } })
+    expect(screen.getByText("确认任务接管")).toBeDisabled()
+    expect(screen.getByText(/请先在上方/)).toBeVisible()
+    expect(post).not.toHaveBeenCalled()
+    fireEvent.change(screen.getByLabelText("自动归单策略"), { target: { value: "quote" } })
+    fireEvent.click(screen.getByText("确认启用仅可信引用"))
+    await screen.findByText("自动归单 · 仅可信引用")
+    fireEvent.change(screen.getByLabelText("自动执行 Skill"), { target: { value: "local@123" } })
+    fireEvent.click(screen.getByText("确认任务接管"))
+    await screen.findByText("当前由任务接管")
+    expect(screen.getByText(/首条消息通常/)).toBeVisible()
+    fireEvent.change(screen.getByLabelText("自动执行 Skill"), { target: { value: "" } })
+    expect(screen.getByText(/原助手恢复处理/)).toBeVisible()
+    fireEvent.click(screen.getByText("关闭自动执行"))
+    await screen.findByText("当前由原助手处理")
+    expect(post).toHaveBeenLastCalledWith("/api/missions/assist?subscription_id=b&cc_id=cc-1",
+      { op: "worker", skill: "", follow: false, takeover: false, binding: "v1", revision: 4 })
+  })
+
   it("opts into a pinned program and requests approval by task key only", async () => {
     const path = "/api/missions/assist?subscription_id=b&cc_id=cc-1"
-    const board = { binding: "v1", revision: 2, tasks: [], skills: [{ key: "local@123", name: "local" }] }
+    const board = { binding: "v1", revision: 2, auto: { mode: "semantic" }, tasks: [], skills: [{ key: "local@123", name: "local" }] }
     vi.mocked(api.get).mockResolvedValue(board)
     const worker = { skill: "local@123", follow: true }
     const run = { status: "done", summary: "合成私密数据", reply: "公开回复", skill: worker.skill }
     const task = { id: "T004", state: "open", title: "任务", inputs: [], note: "", run }
     const post = vi.spyOn(api, "post")
-      .mockResolvedValueOnce({ ...board, revision: 3, tasks: [task], worker })
+      .mockResolvedValueOnce({ ...board, revision: 3, tasks: [task], worker: { ...worker, owner: "gen" } })
       .mockResolvedValueOnce({ item_id: "draft" })
     renderWithQuery(<MissionBoard subscriptionId="b" ccId="cc-1" rows={[]} />)
     fireEvent.click(screen.getByText("个人任务 · 归单设置"))
@@ -85,9 +113,10 @@ describe("Mission conversation context", () => {
     fireEvent.change(select, { target: { value: worker.skill } })
     fireEvent.click(screen.getByLabelText(/允许 Skill 请求/))
     expect(post).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByText("确认自动执行"))
+    expect(screen.getByLabelText(/任务接管（业务/)).toBeChecked()
+    fireEvent.click(screen.getByText("确认任务接管"))
     fireEvent.click(await screen.findByText(/T004.*已有结果/))
-    expect(post).toHaveBeenCalledWith(path, { op: "worker", ...worker, binding: "v1", revision: 2 })
+    expect(post).toHaveBeenCalledWith(path, { op: "worker", ...worker, takeover: true, binding: "v1", revision: 2 })
     expect(screen.getByText(/合成私密数据/)).toBeVisible()
     expect(screen.getByText(/公开回复/)).toBeVisible()
     fireEvent.click(screen.getByText("提交原群审批"))

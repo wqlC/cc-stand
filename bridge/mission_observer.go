@@ -18,6 +18,7 @@ type MissionSample struct {
 	QuoteText string `json:"quote_text,omitempty"`
 	AtMS      int64  `json:"at_ms,omitempty"`
 	itemID    string
+	owner     string // private task takeover generation, never shown to a model
 	anchor    string
 	ambiguous bool
 }

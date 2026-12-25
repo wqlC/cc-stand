@@ -705,6 +705,12 @@ func (e *Engine) startStackedCCRound(base dingconfig.SubscriptionConfig, b ccBin
 	if len(rows) > 0 {
 		return nil
 	}
+	if receipt, owned, err := e.takeTaskInput(deriveCCSub(base, b), msg, nil); err != nil || owned {
+		if receipt != nil {
+			e.emit("inbox_created", receipt)
+		}
+		return err
+	}
 	item := newRoundItem(base, []platformapi.Message{msg}, nil)
 	item.ID = stackedRoundID(b.rule.ID, base.ID, msgKey)
 	item.CCID, item.StandID, item.CCStacked = b.rule.ID, b.rule.StandID, true

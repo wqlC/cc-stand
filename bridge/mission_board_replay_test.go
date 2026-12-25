@@ -14,6 +14,46 @@ import (
 	platformapi "github.com/alibaba/cc-stand/platform"
 )
 
+func TestMissionBoardTakeoverReplay(t *testing.T) {
+	if os.Getenv("CC_STAND_MODEL_REPLAY") != "1" {
+		t.Skip("opt-in model replay")
+	}
+	e, sub, _, _, _ := newMissionFlowTestEngine(t)
+	sub.Source = dingconfig.SourceConfig{Type: "group", Target: "group-test", Profile: "p"}
+	sub.ProxyAgent = "task-review"
+	e.cfg.Agents[sub.ProxyAgent] = dingconfig.AgentConfig{Type: "codex"}
+	e.cfg.Subscriptions[0] = sub
+	rule := CCRule{ID: "cc", State: CCStateActive, Takeover: true, StandID: "stand", Source: CCSource{Kind: CCSourceConversation, Ref: sub.ID}, When: CCWhen{TriggerScope: "all"}}
+	e.ccs.byCC = map[string]ccBinding{rule.ID: {rule: rule}}
+	e.ccs.takeover = map[string]string{sub.ID: rule.ID}
+	board := takeoverBoard(t, e, sub, rule.ID)
+	b := board(boardChange{Op: "automation", Mode: "semantic"}, boardChange{Op: "worker", Skill: reviewKey, Takeover: true})
+	ctx := t.Context()
+	msg := platformapi.Message{ID: "msg", Content: "计划 71001 今天九点开始没有曝光，请排查", Sender: "tester", ConversationID: sub.Source.Target, Platform: sub.Platform, Profile: "p", CreateTimeUnixMilli: time.Now().UnixMilli()}
+	for range 2 {
+		if err := e.submitMessage(ctx, sub, msg, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.scanBoards(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := board(); len(got.Tasks) != 1 || len(got.Auto.Decisions) != 1 || got.Auto.Decisions[0].Called == 0 {
+		t.Fatalf("unexpected decisions: %+v", got.Auto.Decisions)
+	}
+	sc := boardScope{sub.ID, rule.ID, b.Binding}
+	w := &taskWork{now: time.Now()}
+	if err := e.taskStep(ctx, sc, w); err != nil || w.runID == "" {
+		t.Fatal("claim", err)
+	}
+	e.runTaskWork(ctx, sc, w)
+	run := board().Tasks[0].Run
+	t.Logf("synthetic decision=%s run=%+v", board().Auto.Decisions[0].Reason, run)
+	if !strings.Contains(run.Summary, "71001") || len(board().Worker.Calls) != 1 || len(routePending(routedWorker(e, sub, rule))) != 0 || len(e.store.ListInbox()) != 2 {
+		t.Fatal("wrong task, repeated execution or proxy leak")
+	}
+}
+
 func TestMissionBoardWorkerReplay(t *testing.T) {
 	if os.Getenv("CC_STAND_MODEL_REPLAY") != "1" {
 		t.Skip("opt-in model replay")

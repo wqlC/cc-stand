@@ -3343,6 +3343,9 @@ func (s *Server) handleInboxByID(w http.ResponseWriter, r *http.Request) (any, e
 		}
 		return map[string]any{"status": "recalled", "item": recallItem}, nil
 	case "reprocess":
+		if item.BoardOwner != "" {
+			return nil, httpError{status: http.StatusConflict, msg: "已由个人任务接管，请在任务板核对后重新排队"}
+		}
 		if item.SteeredTo != "" {
 			return nil, httpError{status: http.StatusConflict, msg: "这条消息已用于引导，请在当前轮次继续"}
 		}

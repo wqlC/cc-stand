@@ -487,7 +487,10 @@ func (e *Engine) handoffRoute(r routeRecord) error {
 			if action == ccTrigger {
 				guard = r.triggerBinding(b, input.event)
 			}
-			held := e.queueConversationMessage(sub, m, r.Verified, action == ccTrigger, guard)
+			held, err := e.queueConversationMessage(sub, m, r.Verified, action == ccTrigger, guard)
+			if err != nil {
+				return err
+			}
 			if held && action == ccTrigger {
 				r.Stage = "aggregating"
 			}
