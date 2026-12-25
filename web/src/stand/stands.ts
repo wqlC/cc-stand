@@ -118,7 +118,8 @@ export function conversationTriggerLabel(trigger: Pick<ConversationTrigger, "con
     : trigger.condition === "keywords" ? `包含关键词：${trigger.keywords.join("、")}` : "收到新消息时"
   const what = trigger.ruleEnabled === false ? "语义匹配" : rule + (trigger.smartEnabled ? " 或语义匹配" : "")
   const advanced = trigger.advanced === undefined ? trigger.raw?.when?.trigger_match : trigger.advanced
-  const label = advanced && trigger.condition === "all" && !trigger.smartEnabled ? "高级规则" : what
+  const label = !advanced ? what : trigger.condition === "all" && !trigger.smartEnabled ? "高级规则"
+    : (trigger.smartEnabled && trigger.ruleEnabled !== false ? "（" + what + "）" : what) + " 且 高级规则"
   return trigger.senderScope && trigger.senderScope !== "others" ? `${label} · ${senderScopeLabels[trigger.senderScope]}` : label
 }
 

@@ -279,10 +279,10 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
               <NewStandDialog triggerLabel="新建 Stand" onCreated={id => setDraft(current => current && { ...current, standIds: [id] })} />
             </DelegationSection>}
             <DelegationSection step="触发器" number={isTakeover ? 1 : undefined}>
-              <TriggerFields name={conditionId} group={group} value={draft}
+              <TriggerFields name={conditionId} group={group} value={draft} advanced={advanced != null}
                 reactions={isTakeover ? (reactions ? [reactions.random_value, ...reactions.emojis] : []) : undefined}
                 onChange={change => setDraft({ ...draft, ...change })} />
-              <AdvancedTrigger key={draft.id} subscriptionId={subscription.id} value={advanced} group={group}
+              <AdvancedTrigger key={subscription.id + "/" + draft.id} subscriptionId={subscription.id} value={advanced} group={group}
                 onTemplate={!advanced && group && draft.condition === "mention" && !draft.smartEnabled ? value =>
                   setDraft({ ...draft, condition: "all", advanced: value }) : undefined}
                 onChange={value => setDraft({ ...draft, advanced: value })} />

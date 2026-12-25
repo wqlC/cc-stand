@@ -63,6 +63,8 @@ function backend({ routing, deadlines = {}, cc = [ownTake], inbox = [], subscrip
   const state = { cc: [...cc, directTake], stands: [...standInfos], subscriptions: [...subscriptions] }
   const get = vi.spyOn(api, "get").mockImplementation(async (path) => {
     if (path === "/api/stands") return { stands: state.stands }
+    if (path === "/api/cc-group-members?subscription_id=sub-1") return ["A", "B", "C", "D", "E", "F"].map(
+      (id, i) => ({ id, name: ["小林", "小齐", "小马", "小吴", "小李", "小杨"][i], aliases: i === 5 ? ["未发言"] : [] }))
     if (path === "/api/cc") return { cc: state.cc, routing }
     if (path === "/api/cc?source_kind=conversation&source_ref=sub-1") {
       return { cc: state.cc, routing, pending_cc_ids: Object.keys(deadlines), aggregate_until_ms: deadlines }
@@ -436,19 +438,43 @@ describe("ConversationStandPanel with the conversation's own unnamed Stand", () 
 })
 
 describe("ConversationStandPanel adding a stacked CC", () => {
+  it("shows nested relationships and keeps a departed member without displaying the identifier", async () => {
+    const trigger_match = { any: [
+      { all: [{ field: "sender_open_id", in: ["A", "opaque-departed"] }, { contains: "曝光" }] },
+      { all: [{ field: "mentioned_open_ids", in: ["E"] }, { contains: "消耗" }] },
+    ] }
+    const { post, put } = backend({ cc: [ownTake, { ...stacked, when: { trigger_match } }] })
+    const { user } = mount(<ConversationStandPanel subscription={group} initialRuleId={stacked.id} />)
+    expect(await screen.findByText("（发送人（小林、未解析成员） 且 包含「曝光」） 或 （被 @ 人（小李） 且 包含「消耗」）")).toBeVisible()
+    await user.click(screen.getByRole("button", { name: "编辑高级规则" }))
+    const dialog = screen.getByRole("dialog", { name: "高级规则" })
+    expect(dialog).not.toHaveTextContent("opaque-departed")
+    expect(dialog).not.toHaveTextContent("近期人员")
+    expect(within(dialog).getAllByText("且")).toHaveLength(2)
+    expect(within(dialog).getByText("或")).toBeVisible()
+    await user.keyboard("{Escape}")
+    expect(post).not.toHaveBeenCalled()
+    expect(put).not.toHaveBeenCalled()
+  })
+
   it("edits, previews and saves a group whitelist with real mentions and three required words", async () => {
     const { post, put } = backend()
     const row = { id: "one", sender_id: "A", sender: "小林", text: "g h i", mentions: ["D"], time: 1000 }
-    post.mockResolvedValueOnce([row]).mockResolvedValueOnce([{ ...row, matched: true, checks: [true, true, true, true, true] }])
+    post.mockResolvedValueOnce([{ ...row, matched: true, checks: [true, true, true, true, true] }])
     const { user } = mount(<ConversationStandPanel subscription={group} />)
     await user.click(await screen.findByRole("button", { name: "CC 给 Stand" }))
     await user.click(await screen.findByRole("radio", { name: "值班助手" }))
+    await user.click(screen.getByRole("button", { name: "配置高级规则" }))
     await user.click(screen.getByRole("button", { name: /替换 @ 我/ }))
-    expect(radio("规则条件", "收到新消息时")).toBeChecked()
-    expect(saveButton()).toBeDisabled()
-    const ids = screen.getAllByLabelText("人员 Open ID")
-    await user.type(ids[0], "A,B,C")
-    await user.type(ids[1], "D，E，F")
+    expect(screen.getByRole("button", { name: "应用" })).toBeDisabled()
+    const searches = screen.getAllByLabelText("搜索群成员")
+    await user.click(searches[0])
+    for (const name of ["小林", "小齐", "小马"]) await user.click(await screen.findByRole("button", { name }))
+    await user.click(searches[1])
+    for (const name of ["小吴", "小李"]) await user.click(await screen.findByRole("button", { name }))
+    await user.type(searches[1], "未发言")
+    await user.click(screen.getByRole("button", { name: /小杨/ }))
+    expect(post).not.toHaveBeenCalled()
     await user.type(screen.getByLabelText("正文包含"), "g")
     for (const keyword of ["h", "i"]) {
       await user.click(screen.getByRole("button", { name: "添加条件" }))
@@ -462,9 +488,23 @@ describe("ConversationStandPanel adding a stacked CC", () => {
       { field: "mentioned_open_ids", in: ["D", "E", "F"] }, { contains: "g" }, { contains: "h" }, { contains: "i" }] }
     expect(post).toHaveBeenLastCalledWith("/api/cc-trigger-preview", { subscription_id: group.id, trigger_match: match })
     expect(put).not.toHaveBeenCalled()
+    await user.click(screen.getByRole("button", { name: "应用" }))
+    expect(radio("规则条件", "仅按高级规则")).toBeChecked()
     await user.click(saveButton())
     await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
     expect((put.mock.calls[0][1] as CCRule).when).toEqual({ trigger_scope: "others", trigger_match: match })
+    await user.click(await screen.findByRole("button", { name: "高级规则，交给值班助手，已启用" }))
+    expect(radio("规则条件", "仅按高级规则")).toBeChecked()
+    expect(await screen.findByText(/发送人（小林、小齐、小马） 且 被 @ 人（小吴、小李、小杨/)).toBeVisible()
+    await user.click(screen.getByRole("button", { name: "编辑高级规则" }))
+    expect(screen.getAllByLabelText("正文包含").map(el => (el as HTMLInputElement).value)).toEqual(["g","h","i"])
+    await user.click(screen.getByRole("button", { name: "添加条件组" }))
+    expect(screen.getAllByText("且")).toHaveLength(5)
+    await user.selectOptions(screen.getByLabelText("最外层关系"), "any")
+    expect(screen.getAllByText("或")).toHaveLength(5)
+    await user.click(screen.getByRole("button", { name: "取消" }))
+    expect(screen.getByText(/发送人（小林、小齐、小马） 且 被 @ 人/)).toBeVisible()
+    expect(put).toHaveBeenCalledTimes(1)
   })
   it("adds a group CC from the ＋Stand button: 保存 waits for a Stand, the default trigger is 有人 @ 我, no takeover flag", async () => {
     const { put } = backend()
@@ -728,7 +768,7 @@ describe("ConversationStandPanel bound to another Stand", () => {
     expect(banner.getByRole("button", { name: `配置${ownName}` })).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "配置评审助手" })).not.toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "解除绑定" })).not.toBeInTheDocument()
-    expect(screen.getByText("包含关键词：评审 · 所有人 · 外发替我决定")).toBeInTheDocument()
+    expect(screen.getByText("包含关键词：评审 且 高级规则 · 所有人 · 外发替我决定")).toBeInTheDocument()
     // 叠加的 CC 不受影响
     expect(screen.getByRole("button", { name: /交给值班助手/ })).toBeInTheDocument()
   })
@@ -844,7 +884,7 @@ describe("ConversationStandPanel takeover CC editor", () => {
       // 改了触发器：结构化条件仍然带着
       when: { trigger_scope: "me", trigger_keywords: ["评审"], trigger_match: richTake.when?.trigger_match, reaction_emoji: "赞" },
     }])
-    expect(await screen.findByText("包含关键词：评审 · 仅自己 · 外发替我决定")).toBeInTheDocument()
+    expect(await screen.findByText("包含关键词：评审 且 高级规则 · 仅自己 · 外发替我决定")).toBeInTheDocument()
   })
 
   it("pauses the takeover from the 启用 switch: state paused, nothing else changed", async () => {
@@ -916,7 +956,7 @@ describe("ConversationStandPanel with stacked CCs", () => {
 
     const list = within(await screen.findByRole("list", { name: "CC" }))
     await waitFor(() => expect(list.getAllByRole("listitem")).toHaveLength(2))
-    const first = list.getByRole("button", { name: "包含关键词：发布、上线，交给值班助手，已启用" })
+    const first = list.getByRole("button", { name: "包含关键词：发布、上线 且 高级规则，交给值班助手，已启用" })
     expect(first).toHaveTextContent("包含关键词：发布、上线")
     expect(first).toHaveTextContent("整理成发布清单")
     expect(first).not.toHaveTextContent("第二行不显示")

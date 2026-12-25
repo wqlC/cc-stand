@@ -106,7 +106,7 @@ func TestEveryOperationHasAPolicyAndUnknownOnesAreDenied(t *testing.T) {
 	}
 	// 本人的对话输入不对 Agent 开放；规则与配置对带全局管理身份的 Agent 轮次开放。
 	global := &facts{capability: true, identity: true, turnVerified: true, turnGlobal: true}
-	if Check(OpStandChatSay, global).Allowed || Check(OpRoundReply, global).Allowed || Check(OpCCTriggerPreview, global).Allowed {
+	if Check(OpStandChatSay, global).Allowed || Check(OpRoundReply, global).Allowed || Check(OpCCTriggerPreview, global).Allowed || Check(OpCCGroupMembers, global).Allowed {
 		t.Fatal("owner-only operations must stay closed to agent turns")
 	}
 	global = &facts{capability: true, identity: true, turnVerified: true, turnGlobal: true}

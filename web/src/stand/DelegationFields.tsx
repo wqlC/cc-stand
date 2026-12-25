@@ -121,8 +121,9 @@ function SmartMatchHint({ rules }: { rules: boolean }) {
   return rules ? <p className="text-xs text-text-secondary">规则未命中时，再由 AI 判断。</p> : null
 }
 
-export function TriggerFields({ name, group, value, reactions, onChange }: {
+export function TriggerFields({ name, group, value, reactions, onChange, advanced = false }: {
   name: string
+  advanced?: boolean
   group: boolean
   value: TriggerForm
   reactions?: string[]
@@ -131,7 +132,7 @@ export function TriggerFields({ name, group, value, reactions, onChange }: {
   // 已存的表情不在列表里（换过平台、列表没加载完）也要显示出来
   const reactionOptions = reactions && ["", ...reactions, ...(value.reaction && !reactions.includes(value.reaction) ? [value.reaction] : [])]
   const conditions = [
-    { value: "all" as const, label: "收到新消息时" },
+    { value: "all" as const, label: advanced ? "仅按高级规则" : "收到新消息时" },
     // 私聊里没有 @：只有已经这样存着时才显示出来
     ...(group || value.condition === "mention" ? [{ value: "mention" as const, label: "有人 @ 我时" }] : []),
     { value: "keywords" as const, label: "包含关键词时" },
@@ -167,7 +168,7 @@ export function TriggerFields({ name, group, value, reactions, onChange }: {
               onChange={e => onChange({ smartEnabled: e.target.checked })} />
             语义匹配
           </label>
-          {all && <p className="pl-6 text-xs text-text-muted">「收到新消息时」已覆盖全部消息。取消规则匹配或改选条件后可启用。</p>}
+          {all && <p className="pl-6 text-xs text-text-muted">{advanced ? "只有通过高级规则的消息才会触发。取消规则匹配或改选条件后可启用语义匹配。" : "「收到新消息时」已覆盖全部消息。取消规则匹配或改选条件后可启用。"}</p>}
           {value.smartEnabled && <div className="space-y-1.5 pl-6">
             <Textarea rows={3} required maxLength={500} aria-label="触发描述" placeholder="描述哪些消息需要这个 Stand 处理" value={value.description ?? ""}
               onChange={event => onChange({ description: event.target.value })} />
