@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { api } from "@/api/client"
 import { useAppStore } from "@/stores/app-store"
 
@@ -9,11 +11,11 @@ const states = { open: "进行中", waiting: "等待补充", done: "已完成", 
 const runStates = {
   queued: "排队中", running: "执行中", scheduled: "等待复查", waiting: "等待补充", done: "已有结果",
   cancelled: "已取消", interrupted: "已中断，请核对后再运行", failed: "执行失败，请核对程序或模型",
-  blocked: "已阻止，请检查最新消息是否由本次接管、Skill 版本和任务材料",
+  blocked: "已阻止，请检查工具版本、任务材料以及消息是否在开启独立执行后收到",
 }
 interface Run { status: keyof typeof runStates; attempt: number; due_ms?: number; summary?: string; reply?: string; skill: string }
 interface Task { id: string; state: keyof typeof states; title: string; note: string; inputs: Input[]; run?: Run }
-const modes = { off: "关闭", quote: "仅可信引用", semantic: "引用优先 + AI 语义" }
+const modes = { off: "手动整理", quote: "只按引用补充", semantic: "引用优先，AI 辅助整理" }
 type Mode = keyof typeof modes
 interface Decision { input: Input; task?: string; original?: string; reason: string; called_ms?: number }
 interface Board {
@@ -33,83 +35,122 @@ type Change =
   | { op: "note"; task_id: string; note: string }
   | { op: "state"; task_id: string; state: Task["state"] }
 
-const field = "w-full rounded border border-border bg-surface px-2 py-1"
+const field = "w-full min-w-0 max-w-full rounded border border-border bg-surface px-2 py-1"
 const action = "text-primary hover:underline disabled:opacity-50"
 const active = (task: Task) => task.state === "open" || task.state === "waiting"
 
-export function MissionBoard({ subscriptionId, ccId, rows }: { subscriptionId: string; ccId: string; rows: Row[] }) {
-  const [open, setOpen] = useState(false)
+export function MissionBoard({ subscriptionId, ccId, rows, ruleName }: { ruleName?: string; subscriptionId: string; ccId: string; rows: Row[] }) {
+  const [reset, setReset] = useState(0)
+  const [settings, setSettings] = useState(false)
+  const [savedMode, setSavedMode] = useState(false)
+  const [dirtyMode, setDirtyMode] = useState(false)
+  const [filter, setFilter] = useState("全部")
+  const [editing, setEditing] = useState<Board>()
   const path = "/api/missions/assist?" + new URLSearchParams({ subscription_id: subscriptionId, cc_id: ccId })
   const client = useQueryClient()
   const queryKey = ["private-mission-board", path]
-  const query = useQuery({
-    queryKey, queryFn: () => api.get<Board>(path), enabled: open, retry: false, gcTime: 0,
-    refetchOnWindowFocus: false, refetchOnReconnect: false,
-  })
   const change = useMutation({
     mutationFn: (body: Change & Pick<Board, "binding" | "revision">) => api.post<Board>(path, body),
     retry: false, gcTime: 0,
-    onSuccess: (updated) => client.setQueryData(queryKey, updated),
+    onError: () => setSettings(false),
+    onMutate: () => client.cancelQueries({ queryKey }),
+    onSuccess: (updated, body) => {
+      client.setQueryData(queryKey, updated)
+      setEditing(undefined)
+      setDirtyMode(false)
+      setSavedMode(body.op === "automation")
+      if (body.op === "worker") setSettings(false)
+      if (body.op === "create" || body.op === "attach") setFilter("全部")
+    },
   })
-  const board = query.data
-  return (
-    <details className="rounded border border-border p-2" onToggle={e => setOpen(e.currentTarget.open)}>
-      <summary className="cursor-pointer font-medium text-primary">个人任务 · 归单设置</summary>
-      {open && <>
-        <p className="my-1 text-text-muted">归单不发群消息。请先保存编辑，再刷新查看后台结果。</p>
-        {change.isError || query.isError ? (
-          <div role="alert">无法确认最新结果，请刷新核对归属和任务状态。
-            <button type="button" className={action} onClick={() => { change.reset(); void query.refetch() }}>刷新任务</button>
-          </div>
-        ) : query.isFetching || !board ? <p>读取任务…</p> : (
-          <fieldset disabled={change.isPending}>
-            <button type="button" className={action} onClick={() => void query.refetch()}>刷新任务</button>
-            <BoardEditor key={board.binding + ":" + board.revision} board={board} rows={rows} path={path}
-              save={body => change.mutate({ ...body, binding: board.binding, revision: board.revision })} />
-          </fieldset>
-        )}
-      </>}
-    </details>
-  )
+  const paused = !!editing || settings || change.isPending || change.isError
+  const query = useQuery({
+    queryKey, queryFn: () => api.get<Board>(path), retry: false, gcTime: 0,
+    refetchOnWindowFocus: false, refetchOnReconnect: false, refetchInterval: paused ? false : 10000,
+  })
+  const board = editing ?? query.data
+  const failed = change.isError || query.isError
+  const refresh = <button type="button" className={action} disabled={change.isPending || query.isFetching}
+    onClick={() => { setReset(v => v + 1); setSettings(false); change.reset(); setEditing(undefined); void query.refetch() }}>刷新任务</button>
+  if (!board) return query.isError ? <p role="alert">任务读取失败。{refresh}</p> : <p>读取任务…</p>
+  const save = (body: Change) => change.mutate({ ...body, binding: board.binding, revision: board.revision })
+  const summary = modes[board.auto?.mode ?? "off"] + " · " + (!board.worker?.skill ? "原助手处理" :
+    (board.worker.owner ? "按任务独立执行" : "与原助手并行") + " · " + (board.skills?.find(s => s.key === board.worker?.skill)?.name ?? "工具版本不可用"))
+  return <div className="min-w-0 space-y-3 break-words">
+    <div className="rounded-lg bg-primary/5 p-3">
+      <div className="flex items-center justify-between">
+        <strong className="text-sm">本群任务</strong>
+        <Dialog open={settings && !failed} onOpenChange={next => {
+          if (change.isPending) return
+          setSettings(next); setDirtyMode(false); setSavedMode(false)
+          if (next) setEditing(board)
+          else setEditing(undefined)
+        }}>
+          <DialogTrigger asChild><Button size="sm" variant="secondary" disabled={!!editing && !settings || failed}>任务设置</Button></DialogTrigger>
+          <DialogContent className="overflow-y-auto">
+            <DialogTitle>任务设置</DialogTitle>
+            <DialogDescription>仅对当前群的「{ruleName || "所选 CC"}」生效。整理和执行分别保存，关闭弹框不会撤销已保存的设置。</DialogDescription>
+            <fieldset key={board.revision} className="min-w-0 space-y-4 text-sm leading-6" disabled={change.isPending}>
+              {savedMode && !dirtyMode && <p role="status" className="text-xs text-primary">整理方式已保存。执行设置未改变。</p>}
+              <Automation board={board} save={save} dirty={setDirtyMode} />
+              {dirtyMode ? <p>请先保存整理方式，再设置执行工具。</p> : <WorkerSettings board={board} save={save} />}
+            </fieldset>
+            <Button disabled={change.isPending} variant="secondary" onClick={() => { setSettings(false); setEditing(undefined) }}>关闭设置</Button>
+          </DialogContent>
+        </Dialog>
+      </div>
+      <p className="mt-1 break-words text-primary">{summary}{board.worker?.follow && " · 允许复查"}</p>
+    </div>
+    <div className="flex items-center justify-between gap-2 text-text-muted">
+      <span>{editing ? "编辑中，刷新会放弃未保存内容" : "每 10 秒更新"}</span>{refresh}
+    </div>
+    {failed && <p role="alert">无法确认最新结果，请刷新核对，避免重复提交。</p>}
+    <fieldset className="min-w-0" disabled={failed || change.isPending}
+      onChangeCapture={e => { if (!(e.target instanceof HTMLSelectElement)) setEditing(board) }}>
+      <BoardEditor key={board.binding + ":" + board.revision + ":" + reset} board={board} rows={rows} path={path}
+        filter={filter} setFilter={setFilter} save={save} />
+    </fieldset>
+  </div>
 }
 
-function Automation({ board, save, select }: { board: Board; save: (body: Change) => void; select: (id: string) => void }) {
+function Automation({ board, save, dirty }: { dirty: (v: boolean) => void; board: Board; save: (body: Change) => void }) {
   const current = board.auto?.mode ?? "off"
   const [mode, setMode] = useState<Mode>(current)
+  return <section className="space-y-2 border-b border-border pb-4">
+    <strong>1. 新消息怎么整理？</strong>
+    <select aria-label="自动整理方式" className={field} value={mode} onChange={e => { setMode(e.target.value as Mode); dirty(e.target.value !== current) }}>
+      {(Object.keys(modes) as Mode[]).map(key => <option key={key} value={key} disabled={key === "off" && !!board.worker?.owner}>{modes[key]}</option>)}
+    </select>
+    <p className="text-xs leading-5 text-text-secondary">{mode === "off" ? "由你创建任务或补充到已有任务，原助手照常工作。" :
+      mode === "quote" ? "只在明确引用已有任务的消息时自动补充。首条消息通常需要你手动创建任务。" :
+      "先看引用。没有引用时，AI 可根据新消息和最多 3 个候选任务的标题、首条消息，判断新建或补充。每小时最多 12 次，可能产生费用。"}</p>
+    {mode !== "off" && <p className="text-xs">只整理启用后触发该规则的新消息。有冲突时等你确认，关闭页面后仍会运行。</p>}
+    {board.worker?.owner && <p>如要改回手动整理，请先在下方关闭自动执行。</p>}
+    {current !== mode && <Button size="sm" onClick={() => save({ op: "automation", mode })}>保存整理方式</Button>}
+  </section>
+}
+
+function Decisions({ board, select }: { board: Board; select: (id: string) => void }) {
   const decisions = board.auto?.decisions ?? []
   const focus = useAppStore(s => s.setFocusedInboxId)
-  return (
-    <section className="my-2 space-y-1 border-y border-border py-2">
-      <strong>自动归单 · {modes[current]}</strong>
-      <select aria-label="自动归单策略" className={field} value={mode} onChange={e => setMode(e.target.value as Mode)}>
-        {(Object.keys(modes) as Mode[]).map(key => <option value={key} key={key} disabled={key === "off" && !!board.worker?.owner}>{modes[key]}</option>)}
-      </select>
-      {board.worker?.owner && <p>任务接管中。要关闭自动归单，请先关闭自动执行。</p>}
-      {mode !== "off" && <p>仅处理本 CC 启用后新触发的消息，关闭页面仍运行。可信引用直接关联，冲突留待确认。</p>}
-      {mode === "semantic" && <p className="text-amber-700 dark:text-amber-300">
-        无引用时可能将新消息和最多 3 个任务的标题及首条消息发给代理模型，自动建单或补充。每小时最多 12 次，可能产生费用。
-      </p>}
-      {current !== mode && <button type="button" className={action} onClick={() => save({ op: "automation", mode })}>
-        {mode === "off" ? "确认关闭" : "确认启用" + modes[mode]}
-      </button>}
-      {decisions.length >= 1000 && <p role="alert">已达自动判断记录上限，请改用手动归单。</p>}
+  return <section>
+      {decisions.length >= 1000 && <p role="alert">已达自动判断记录上限，请手动整理消息。</p>}
       {decisions.length > 0 && <details>
-        <summary className="cursor-pointer">归单记录 · {decisions.length} 条</summary>
+        <summary className="cursor-pointer">整理记录 · {decisions.length} 条 · {decisions.filter(d => !d.task).length} 条待确认</summary>
         <ol className="max-h-56 overflow-auto">
           {decisions.slice().reverse().map(d => <li key={d.input.message_id} className="border-t border-border py-1">
             <div className="flex flex-wrap gap-x-2">
-              <strong>{d.task ?? "待确认"}</strong>
+              <strong>{board.tasks.find(t => t.id === d.task)?.title ?? d.task ?? "待确认"}</strong>
               {d.original && d.original !== d.task && <span>原属 {d.original}</span>}
               <span>{d.reason}</span>
               {d.called_ms && <span className="text-text-muted">AI</span>}
             </div>
-            <button type="button" className={action + " max-w-full truncate"} onClick={() => focus(d.input.item_id)}>{d.input.message_id}</button>
+            <button type="button" className={action + " max-w-full truncate"} onClick={() => focus(d.input.item_id)}>查看原始处理记录</button>
             {!d.task && <button type="button" className={action + " ml-2"} onClick={() => select(d.input.message_id)}>手动处理</button>}
           </li>)}
         </ol>
       </details>}
     </section>
-  )
 }
 
 function WorkerSettings({ board, save }: { board: Board; save: (body: Change) => void }) {
@@ -122,34 +163,40 @@ function WorkerSettings({ board, save }: { board: Board; save: (body: Change) =>
   const takeover = local || (!!skill && exclusive)
   const needsRouting = takeover && (!board.auto || board.auto.mode === "off")
   const missing = !!skill && !board.skills?.some(s => s.key === skill)
-  return <section className="space-y-1 border-b border-border pb-2">
-    <strong>自动执行 Skill · {board.skills?.find(s => s.key === current)?.name ?? (current ? "版本不可用" : "关闭")}</strong>
-    <p className="font-medium">{owned ? "当前由任务接管" : current ? "当前与原助手并行" : "当前由原助手处理"}</p>
-    {current && current !== "review-v1" && !owned && <p role="alert">旧配置仍可能重复查询，请确认任务接管或关闭自动执行。</p>}
-    <select className={field} aria-label="自动执行 Skill" value={skill} onChange={e => { setSkill(e.target.value); setFollow(false); setExclusive(owned) }}>
-      <option value="">关闭</option>
+  return <section className="space-y-2 text-xs leading-5">
+    <strong className="text-sm">2. 谁来处理新任务？</strong>
+    <p className="font-medium">{owned ? "当前按任务独立执行" : current ? "当前与原助手并行" : "当前由原助手处理"}</p>
+    {current && current !== "review-v1" && !owned && <p role="alert">旧配置仍可能重复查询，请确认按任务独立执行或关闭自动执行。</p>}
+    <select className={field} aria-label="执行工具" value={skill} onChange={e => { setSkill(e.target.value); setFollow(false); setExclusive(owned) }}>
+      <option value="">由原助手处理，不自动执行任务</option>
       {missing && <option disabled value={skill}>请重新选择版本</option>}
       {board.skills?.map(s => <option key={s.key} value={s.key}>{s.name}</option>)}
     </select>
     {skill && <>
-      <label className="block"><input type="checkbox" checked={takeover} disabled={local} onChange={e => setExclusive(e.target.checked)} /> 任务接管{local && "（业务 Skill 必选）"}</label>
+      <label className="block"><input type="checkbox" checked={takeover} disabled={local} onChange={e => setExclusive(e.target.checked)} /> 按任务独立执行{local && "（业务工具必选）"}</label>
       {takeover ? <>
-        <p>本 CC 新命中的群消息只交给任务板，原助手不再处理这些消息。其他 CC 和已开始的工作不受影响。归单不确定或执行失败时请人工核对。</p>
-        {needsRouting && <p role="alert">请先在上方启用并保存自动归单，再选择 Skill。</p>}
-        {board.auto?.mode === "quote" && <p>仅可信引用模式下，首条消息通常需要手动建单。</p>}
+        <p>原助手不再重复处理这条规则新命中的群消息。无法确定任务或执行失败时，请你手动处理。其他规则和已开始的工作不受影响。</p>
+        {needsRouting && <p role="alert">请先在上方选择按引用或 AI 辅助整理并保存，再选执行工具。</p>}
       </> : <p>原助手照常工作，任务板另外做只读研判。</p>}
       <p>执行材料包含标题、进展、关联消息和上次摘要。每小时最多执行 12 次，超额等待。</p>
       <p className="text-amber-700 dark:text-amber-300">{skill === "review-v1"
         ? "交给代理模型只读研判，可能产生费用。"
         : "本机程序拥有当前账号权限，仅启用已审查的只读程序。"}</p>
-      <label className="block"><input type="checkbox" checked={follow} onChange={e => setFollow(e.target.checked)} /> 允许 Skill 请求每隔 15 分钟复查，最多两次</label>
+      <label className="block"><input type="checkbox" checked={follow} onChange={e => setFollow(e.target.checked)} /> 允许按需复查</label>
+      <p className="text-xs">只有工具请求时才会在 15 分钟后再查，最多复查 2 次。已有结论就停止。</p>
     </>}
+    <div className="rounded-lg bg-primary/5 p-3 text-xs leading-5">
+      <strong>保存后的效果</strong>
+      <p>{skill ? (takeover ? "按任务独立执行" : "原助手照常处理，另做只读分析") + " · " +
+        (board.skills?.find(s => s.key === skill)?.name ?? "请重选工具") + (follow ? " · 可按需复查" : " · 不复查") : "原助手处理新消息，任务不会自动运行。"}</p>
+      <p>任务报告仅自己可见。把报告回复到群里，需要你提交审批并批准。原助手的回复仍按 CC 策略处理。</p>
+    </div>
     {(skill !== current || follow !== !!board.worker?.follow || takeover !== owned) && <>
       {current && <p>保存将取消未完成的执行和复查。</p>}
-      {owned && !takeover && <p>保存后，原助手恢复处理新消息，已接管的消息不会自动重放。</p>}
-      <button type="button" disabled={missing || needsRouting} className={action} onClick={() => save({ op: "worker", skill, follow, takeover })}>
-        {takeover ? "确认任务接管" : skill ? "确认自动执行" : "关闭自动执行"}
-      </button>
+      {owned && !takeover && <p>保存后，原助手恢复处理新消息，不会重复处理旧消息。</p>}
+      <Button size="sm" type="button" disabled={missing || needsRouting} onClick={() => save({ op: "worker", skill, follow, takeover })}>
+        {takeover ? "确认按任务独立执行" : skill ? "确认自动执行" : "关闭自动执行"}
+      </Button>
     </>}
   </section>
 }
@@ -174,42 +221,45 @@ function TaskResult({ task, board, save, path }: { task: Task; board: Board; sav
       {run.reply && ["done", "waiting"].includes(run.status) && task.state !== "stopped" && <>
         <p className="whitespace-pre-wrap break-all">候选群回复 · {run.reply}</p>
         {report.data ? <button type="button" className={action} onClick={() => focus(report.data.item_id)}>查看审批记录</button>
-          : <button type="button" className={action} disabled={report.isPending} onClick={() => report.mutate()}>提交原群审批</button>}
+          : <button type="button" className={action} disabled={report.isPending} onClick={() => report.mutate()}>提交回复审批</button>}
         {report.isError && <p role="alert">请核对审批记录、原群扩展发送授权与任务版本。</p>}
       </>}
     </>}
     {active(task) && board.worker?.skill && <button type="button" className={action + " block"} disabled={!busy && !task.inputs.length}
-      onClick={() => save({ op: busy ? "cancel" : "run", task_id: task.id })}>{busy ? "取消执行" : "立即排队"}</button>}
+      onClick={() => save({ op: busy ? "cancel" : "run", task_id: task.id })}>{busy ? "取消执行" : "立即执行"}</button>}
   </section>
 }
 
-function BoardEditor({ board, rows, save, path }: { board: Board; rows: Row[]; save: (body: Change) => void; path: string }) {
+function BoardEditor({ board, rows, save, path, filter, setFilter }: { filter: string; setFilter: (v: string) => void; board: Board; rows: Row[]; save: (body: Change) => void; path: string }) {
   const focus = useAppStore(s => s.setFocusedInboxId)
   const [message, setMessage] = useState("")
   const [target, setTarget] = useState("")
   const [title, setTitle] = useState("")
   const [missing, setMissing] = useState(false)
+  const filters = ["全部", ...Object.values(states)]
+  const tasks = board.tasks.filter(t => filter === "全部" || filter === states[t.state]).reverse()
+  const decisions = new Map(board.auto?.decisions?.map(d => [d.input.message_id, d]))
+  const byID = new Map(rows.map(row => [row.message_id, row]))
   const used = new Set(board.tasks.flatMap(t => t.inputs.map(i => i.message_id)))
   const available = rows.filter(r => r.item_id && !used.has(r.message_id)).reverse()
   const selected = available.find(r => r.message_id === message)
   const input = selected?.item_id ? { item_id: selected.item_id, message_id: message } : null
   return (
     <div className="space-y-2">
-      <Automation board={board} save={save} select={id => {
+      <Decisions board={board} select={id => {
         setMissing(!available.some(r => r.message_id === id))
         setMessage(id)
         setTarget("")
         setTitle("")
       }} />
-      <WorkerSettings board={board} save={save} />
-      {missing && !selected && <p>消息已离开当前观察窗口，无法重新归单。</p>}
+      {missing && !selected && <p>这条消息已归入任务或不再可用。</p>}
       {available.length ? <>
-        <select className={field} aria-label="待归单消息" value={selected?.message_id ?? ""} onChange={e => setMessage(e.target.value)}>
-          <option value="">选择一条未归单的消息</option>
-          {available.map(r => <option key={r.message_id} value={r.message_id}>{r.at_ms ? new Date(r.at_ms).toLocaleString() : ""} {r.group} · {r.message_id}</option>)}
+        <select className={field} aria-label="待整理消息" value={selected?.message_id ?? ""} onChange={e => setMessage(e.target.value)}>
+          <option value="">选择待整理消息（可手动创建或补充）</option>
+          {available.map((r, index) => <option key={r.message_id} value={r.message_id}>{r.at_ms ? new Date(r.at_ms).toLocaleString() : ""} {r.group} · 消息 {index + 1}</option>)}
         </select>
         {input && <>
-          <button type="button" className={action} onClick={() => focus(input.item_id)}>核对原轮次</button>
+          <button type="button" className={action} onClick={() => focus(input.item_id)}>核对所选消息</button>
           <select className={field} aria-label="目标任务" value={target} onChange={e => setTarget(e.target.value)}>
             <option value="">新建任务</option>
             {board.tasks.filter(active).map(t => <option key={t.id} value={t.id}>{t.id} · {t.title}</option>)}
@@ -217,18 +267,43 @@ function BoardEditor({ board, rows, save, path }: { board: Board; rows: Row[]; s
           {!target && <input className={field} placeholder="任务名称，如计划 1001 无曝光" aria-label="任务名称" maxLength={80} value={title} onChange={e => setTitle(e.target.value)} />}
           <button type="button" className={action} disabled={!target && !title.trim()} onClick={() => save(target
             ? { op: "attach", task_id: target, input }
-            : { op: "create", title: title.trim(), input })}>{target ? "确认补充" : "确认建单"}</button>
+            : { op: "create", title: title.trim(), input })}>{target ? "添加到已有任务" : "创建任务"}</button>
         </>}
-      </> : <p>当前窗口没有待归单消息</p>}
-      <div className="max-h-80 space-y-2 overflow-auto">
-        {board.tasks.slice().reverse().map(t => (
-          <details key={t.id} className="border-t border-border pt-1">
-            <summary className="cursor-pointer break-all">{t.id} · {t.title} · {states[t.state]} · {t.inputs.length} 条{t.run && " · " + runStates[t.run.status]}</summary>
+      </> : null}
+      <div role="group" className="flex flex-wrap gap-1 py-1" aria-label="按状态筛选">
+        {filters.map(f => <button type="button" aria-pressed={filter === f} key={f} onClick={() => setFilter(f)}
+          className="rounded-md px-2 py-1 text-text-secondary hover:bg-surface-muted aria-pressed:bg-primary-soft aria-pressed:text-primary">
+          {f} {board.tasks.filter(t => f === "全部" || states[t.state] === f).length}
+        </button>)}
+      </div>
+      <div className="space-y-2">
+        {!tasks.length && <p className="rounded-lg border border-dashed border-border p-4 text-text-muted">
+          {board.tasks.length ? "该状态下暂无任务" : available.length ? "还没有任务。从上方选择一条消息创建任务。" : "暂无任务。触发本规则的新消息可在这里整理，点击「任务设置」选择自动整理方式。"}
+        </p>}
+        {tasks.map(t => (
+          <details key={t.id} className="group/card space-y-2 rounded-lg border border-border p-3">
+            <summary className="cursor-pointer break-words">
+              <span className="text-sm font-semibold">{t.title}</span>
+              <span className="mt-1 block text-text-secondary">{t.id} · {states[t.state]} · {t.inputs.length} 条消息{t.run && " · " + runStates[t.run.status]}</span>
+              {(t.run?.summary || t.note) && <span className="mt-1 line-clamp-2 group-open/card:hidden break-all text-text-muted">{t.run?.summary || t.note}</span>}
+            </summary>
             <TaskResult task={t} board={board} save={save} path={path} />
-            {t.inputs.map(i => <div className="flex gap-2" key={i.message_id}>
-              <button type="button" className={action + " truncate"} onClick={() => focus(i.item_id)}>{i.message_id}</button>
-              {active(t) && <button type="button" className="shrink-0" onClick={() => save({ op: "detach", task_id: t.id, input: i })}>移出任务</button>}
-            </div>)}
+            <strong>关联消息 · 按加入顺序</strong>
+            <ol className="space-y-2 border-l border-border pl-2">
+              {t.inputs.map((i, index) => {
+                const at = byID.get(i.message_id)?.at_ms
+                const decision = decisions.get(i.message_id)
+                return <li key={i.message_id}>
+                  <div className="flex justify-between gap-2">
+                    <button type="button" className={action} onClick={() => focus(i.item_id)}>
+                      {index ? "补充消息" : "最初消息"} {at ? new Date(at).toLocaleString() : index + 1} · 查看原记录
+                    </button>
+                    {active(t) && <button type="button" className={action + " shrink-0"} onClick={() => save({ op: "detach", task_id: t.id, input: i })}>移出任务</button>}
+                  </div>
+                  {decision && <p className="text-text-muted">{decision.called_ms ? "AI 判断记录" : "整理依据"} · {decision.reason}</p>}
+                </li>
+              })}
+            </ol>
             {active(t) ? <TaskNote task={t} save={save} board={board} path={path} /> : <p className="whitespace-pre-wrap break-all">{t.note}</p>}
             <div className="flex flex-wrap gap-3">
               {(Object.keys(states) as Task["state"][]).filter(state => state !== t.state && (active(t) || state === "open")).map(state =>

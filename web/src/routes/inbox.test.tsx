@@ -91,15 +91,25 @@ describe("InboxPage", () => {
     expect(screen.getByText("事项详情")).toBeVisible()
   })
 
-  it("shows the conversation with only the CC capsule in its title row", () => {
+  it("shows the conversation with the task shortcut and the CC capsule in its title row", () => {
     renderInbox()
     const title = screen.getByRole("heading", { name: "测试群", level: 1 })
     const row = within(title.parentElement!)
     expect(row.getByRole("group", { name: "CC" })).toBeInTheDocument()
-    // 标题行里除了 CC 胶囊没有别的按钮：对话怎么处理只在 CC 里配
-    expect(row.getAllByRole("button").map(button => button.textContent)).toEqual(["打开 CC", "打开动态"])
+    // 群任务入口独立，保留原胶囊两项
+    expect(row.getAllByRole("button").map(button => button.textContent)).toEqual(["任务", "打开 CC", "打开动态"])
     expect(screen.getByText("时间线")).toBeInTheDocument()
     expect(screen.queryByRole("complementary", { name: "对话侧栏" })).not.toBeInTheDocument()
+  })
+
+  it("keeps direct conversations unchanged and supports group task links", () => {
+    useSearch.mockReturnValue({ side: "tasks" })
+    const view = renderInbox()
+    expect(screen.getByRole("tab", { name: "任务" })).toHaveAttribute("aria-selected", "true")
+    view.unmount()
+    useSubscriptions.mockReturnValue({ data: [{ ...subscription, source: { type: "user", target: "direct" } }] })
+    renderInbox()
+    expect(screen.queryByText("任务")).not.toBeInTheDocument()
   })
 
   it("marks a paused conversation, an external one and the owner's own", () => {
@@ -114,17 +124,19 @@ describe("InboxPage", () => {
     expect(screen.getByRole("heading", { name: "我自己", level: 1 })).toBeInTheDocument()
   })
 
-  it("opens CC and 动态 from the capsule in a side panel with just those two tabs", async () => {
+  it("opens CC and 动态 from the capsule in a side panel alongside group tasks", async () => {
     const user = userEvent.setup()
     renderInbox()
     await user.click(screen.getByRole("button", { name: "打开 CC" }))
     const side = within(screen.getByRole("complementary", { name: "对话侧栏" }))
-    expect(side.getAllByRole("tab").map(tab => tab.textContent)).toEqual(["CC", "动态"])
+    expect(side.getAllByRole("tab").map(tab => tab.textContent)).toEqual(["CC", "任务", "动态"])
     expect(side.getByText("CC 面板")).toBeInTheDocument()
 
     await user.click(side.getByRole("tab", { name: "动态" }))
     expect(side.getByText("动态列表")).toBeInTheDocument()
-    expect(side.getByText("任务归属观察与自动归单")).toBeVisible()
+    expect(side.queryByText("助手和规则")).not.toBeInTheDocument()
+    await user.click(side.getByRole("tab", { name: "任务" }))
+    expect(side.getByText("助手和规则")).toBeVisible()
     await user.click(side.getByRole("button", { name: "返回对话" }))
     expect(screen.queryByRole("complementary", { name: "对话侧栏" })).not.toBeInTheDocument()
   })

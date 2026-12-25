@@ -42,11 +42,12 @@ const indexRoute = createRoute({
 const subscriptionRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/subscriptions/$subscriptionId",
-  validateSearch: (search: Record<string, unknown>): { mission?: string; rule?: string; side?: "cc" | "activity" } => ({
+  validateSearch: (search: Record<string, unknown>): { mission?: string; rule?: string; taskCC?: string; side?: "cc" | "activity" | "tasks" } => ({
     mission: typeof search.mission === "string" && search.mission ? search.mission : undefined,
     rule: typeof search.rule === "string" && search.rule ? search.rule : undefined,
     // 链接里指定打开对话侧栏的哪一页
-    side: search.side === "cc" || search.side === "activity" ? search.side : undefined,
+    taskCC: typeof search.taskCC === "string" && search.side === "tasks" ? search.taskCC : undefined,
+    side: search.side === "tasks" || search.side === "cc" || search.side === "activity" ? search.side : undefined,
   }),
   component: InboxPage,
 })

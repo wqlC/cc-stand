@@ -9,10 +9,11 @@ import { cn } from "@/lib/utils"
 // 「CC」是交给 Stand 做什么，「动态」是 Stand 在这个对话里做了什么、在做什么、在等你什么；点对话区不收起，切换对话时收起。
 // 顶部只有一个返回按钮：在编辑或详情里回到列表，在列表里回到对话（收起侧栏）。
 
-export type ConversationSideTab = "delegation" | "missions"
+export type ConversationSideTab = "delegation" | "missions" | "tasks"
 
 const tabs: { id: ConversationSideTab; label: string }[] = [
   { id: "delegation", label: "CC" },
+  { id: "tasks", label: "任务" },
   { id: "missions", label: "动态" },
 ]
 
@@ -28,7 +29,8 @@ function isWidePanel() {
   return window.matchMedia?.(widePanelQuery).matches ?? true
 }
 
-export function ConversationSidePanel({ tab, onTab, back, onClose, children }: {
+export function ConversationSidePanel({ group, tab, onTab, back, onClose, children }: {
+  group?: boolean
   tab: ConversationSideTab
   onTab: (tab: ConversationSideTab) => void
   back: { label: string; run: () => void }
@@ -41,7 +43,7 @@ export function ConversationSidePanel({ tab, onTab, back, onClose, children }: {
       <div className="flex shrink-0 items-end gap-1 border-b border-border/60 px-2 pt-3 sm:pt-7">
         <Button variant="ghost" size="icon" className="mb-1" aria-label={back.label} title={back.label} onClick={back.run}><ArrowLeft className="size-4" aria-hidden /></Button>
         <div role="tablist" aria-label="对话侧栏" className="flex flex-1 gap-1">
-          {tabs.map(({ id, label }) => (
+          {tabs.filter(t => group || t.id !== "tasks").map(({ id, label }) => (
             <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => onTab(id)}
               className={cn("-mb-px border-b-2 px-2.5 pb-2 text-sm transition-colors",
                 tab === id ? "border-primary font-medium text-text-primary" : "border-transparent text-text-muted hover:text-text-primary")}>

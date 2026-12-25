@@ -28,7 +28,7 @@ import { ConversationArchive } from "@/stand/ConversationArchive"
 /** ChatOps Inbox：Sidebar + Conversation Timeline + Subscription Inspector */
 export function InboxPage() {
   const params = useParams({ strict: false }) as { subscriptionId?: string }
-  const { mission, rule, side: sideParam } = useSearch({ strict: false }) as { mission?: string; rule?: string; side?: "cc" | "activity" }
+  const { mission, rule, taskCC, side: sideParam } = useSearch({ strict: false }) as { mission?: string; rule?: string; taskCC?: string; side?: "cc" | "activity" | "tasks" }
   const navigate = useNavigate()
   const subscriptions = useSubscriptions()
   const records = useMissionRecords(params.subscriptionId ?? "")
@@ -46,7 +46,7 @@ export function InboxPage() {
   // 对话侧栏：CC 与动态共用右侧停靠位置，切换对话时收起；
   // 链接里带事项或 CC时直接打开对应标签页。
   const initialSide = (): ConversationSideTab | null => mission || sideParam === "activity" ? "missions"
-    : rule || sideParam === "cc" ? "delegation" : null
+    : rule || sideParam === "cc" ? "delegation" : sideParam === "tasks" ? "tasks" : null
   const [side, setSide] = React.useState<ConversationSideTab | null>(initialSide)
 
   React.useEffect(() => {
@@ -65,7 +65,7 @@ export function InboxPage() {
   const lastSideParam = React.useRef(sideParam)
   React.useEffect(() => {
     if (sideParam) {
-      setSide(sideParam === "activity" ? "missions" : "delegation")
+      setSide(sideParam === "tasks" ? "tasks" : sideParam === "activity" ? "missions" : "delegation")
       if (sideParam === "activity") setActivityKind(undefined)
     } else if (lastSideParam.current && !mission && !rule) setSide(null)
     lastSideParam.current = sideParam
@@ -97,12 +97,15 @@ export function InboxPage() {
               key={subscription.id}
               subscription={subscription}
               displayName={subscription.owner_name ? "我自己" : undefined}
-              actions={
+              actions={<>
+                {subscription.source.type === "group" && <button type="button" aria-expanded={side === "tasks"}
+                  className="shrink-0 rounded-md px-2 py-1 text-sm font-medium text-primary hover:bg-primary-soft aria-expanded:bg-primary-soft"
+                  onClick={() => setSide(side === "tasks" ? null : "tasks")}>任务</button>}
                 <ConversationStandButton subscription={subscription} tab={side} onOpen={(tab) => {
                   setSide(tab)
                   if (tab === "missions") setActivityKind(undefined)
                 }} />
-              }
+              </>}
             />
             {/* 和标题、时间线同一栏宽 */}
             <div className={pageFrame}>
@@ -112,8 +115,8 @@ export function InboxPage() {
             <Timeline subscription={subscription} focusedInboxId={focusedInboxId} onOpenMission={openMission}
               bubbleIdentity={standIdentity} />
           </div>
-          {side && (
-            <ConversationSidePanel key={subscription.id} tab={side} back={sideBack} onClose={() => setSide(null)}
+          {side && (side !== "tasks" || subscription.source.type === "group") && (
+            <ConversationSidePanel key={subscription.id} group={subscription.source.type === "group"} tab={side} back={sideBack} onClose={() => setSide(null)}
               onTab={(tab) => {
                 setSide(tab)
                 if (tab === "missions") setActivityKind(undefined)
@@ -124,15 +127,12 @@ export function InboxPage() {
                   onReturnToList={rule ? () => {
                     void navigate({ to: "/subscriptions/$subscriptionId", params: { subscriptionId: subscription.id }, search: { mission, side: sideParam }, replace: true })
                   } : undefined} />
+              ) : side === "tasks" ? (
+                <MissionObserver key={subscription.id + (taskCC ?? "")} subscriptionId={subscription.id} initialCC={taskCC} />
               ) : missionPanel?.kind === "detail" ? (
                 <MissionPanelBody subscriptionId={subscription.id} view={missionPanel} selectedId={visibleRecord?.id} onSelect={openMission} />
               ) : (
-                <>
-                  {subscription.source.type === "group" && (
-                    <div className="px-4 pt-4 sm:px-5"><MissionObserver key={subscription.id} subscriptionId={subscription.id} /></div>
-                  )}
-                  <ConversationActivity key={activityKind ?? "all"} subscriptionId={subscription.id} initialKind={activityKind} onOpenMission={openMission} />
-                </>
+                <ConversationActivity key={activityKind ?? "all"} subscriptionId={subscription.id} initialKind={activityKind} onOpenMission={openMission} />
               )}
             </ConversationSidePanel>
           )}
