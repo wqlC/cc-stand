@@ -2,14 +2,30 @@ package main
 
 import (
 	"bytes"
-	"github.com/alibaba/cc-stand/bridge"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/alibaba/cc-stand/bridge"
 )
+
+func TestMissionReplayOffline(t *testing.T) {
+	t.Setenv("CC_STAND_ADDR", "127.0.0.1:1")
+	var out bytes.Buffer
+	args := []string{"replay", "--stdin"}
+	if err := runMissionCommand(args, strings.NewReader(`[{"id":"a","text":"计划 1001 无曝光"},{"id":"b","text":"九点","quote_id":"a"}]`), &out); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "1001") || !strings.Contains(out.String(), `"action":"attach"`) {
+		t.Fatal(out.String())
+	}
+	if err := runMissionCommand(args, strings.NewReader(`[{"id":"a","anchor":"fake"}]`), io.Discard); err == nil {
+		t.Fatal("accepted an injected mission binding")
+	}
+}
 
 func resetMissionTestCapability(t testing.TB) {
 	t.Helper()

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { api } from "@/api/client"
 import type { InboxItem, MissionRecord } from "@/types/api"
 import { MissionDetail, MissionPanelBody } from "./mission-panel"
+import { MissionObserver } from "./mission-observer"
 import { InternalMessageCard } from "@/components/timeline/internal-message-card"
 
 vi.mock("@tanstack/react-router", () => ({
@@ -40,6 +41,33 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
 describe("Mission conversation context", () => {
+  it("observes one group CC only after selection and stops when collapsed", async () => {
+    const observe = "/api/missions/observe?subscription_id=b&cc_id=cc-1"
+    vi.mocked(api.get).mockImplementation(async path => {
+      if (path === "/api/subscriptions") return [{ id: "b", source: { type: "group" } }]
+      if (path === "/api/stands") return { stands: [] }
+      if (path.startsWith("/api/cc?")) return { cc: [
+        { id: "cc-1", stand_id: "analyst", state: "active", source: { ref: "b" } },
+        { id: "cc-2", stand_id: "paused", state: "paused", source: { ref: "b" } },
+      ] }
+      if (path === observe) return { truncated: false, suggestions: [
+        { message_id: "msg1", action: "attach", group: "G001", reason: "引用链命中同组输入" },
+      ] }
+      return { records: [] }
+    })
+    renderWithQuery(<MissionObserver subscriptionId="b" />)
+    const toggle = await screen.findByText("任务归属观察 · 只读")
+    fireEvent.click(toggle)
+    const select = await screen.findByLabelText("选择观察的 CC")
+    expect(screen.queryByText(/cc-2/)).not.toBeInTheDocument()
+    expect(api.get).not.toHaveBeenCalledWith(observe)
+    fireEvent.change(select, { target: { value: "cc-1" } })
+    expect(await screen.findByText("建议关联")).toBeVisible()
+    expect(screen.getByText("G001")).toBeVisible()
+    fireEvent.click(toggle)
+    await waitFor(() => expect(screen.queryByText("建议关联")).not.toBeInTheDocument())
+  })
+
   it("scopes the side list, supports archived lookup and selects without nested details", async () => {
     const select = vi.fn()
     renderWithQuery(<MissionPanelBody subscriptionId="b" view={{ kind: "list" }} onSelect={select} />)

@@ -798,10 +798,11 @@ CC_STAND_DWS_L3=1 go test ./bridge -run '^TestActionPlanRealDWSTodo$' -count=1 -
 单条 failed 会阻塞整个订阅 Round 推进（issue #688837），大规模堆积时逐条人工恢复不可行。
 控制台提供三个聚合入口，全部复用单条恢复路径的校验，不引入新状态机：
 
-- `GET /api/inbox/blocked`：聚合所有订阅中 item 为 `failed`，或任一 attempt 为
+- `GET /api/inbox/blocked`：聚合有动作计划且包含可重试投递的 `failed` 条目，或任一 attempt 为
   `sending`/`unknown`/`DeliveryUncertain` 的非终态条目。分类优先级 uncertain > sending > failed：
   只要存在不可确认的 attempt，就建议 `reconcile` 而不是 retry；sending 卡住建议重启 daemon
-  后再核对；只有确定失败才建议 `retry`。
+  后再核对。重试候选与单条重试复用 actionAttemptRetryable。Agent 启动失败也会产生
+  failed 轮次，但没有投递计划，保留在原对话，不进入发送重试列表。查询不改变历史状态。
 - `POST /api/inbox/batch-retry`：逐条调用现有 `RetryActionPlan`。fail-closed 不变量不变：
   只重放可证明未送达的 attempt —— `failed`/`partial_failed`，以及被同轮重复外发闸门拦下的
   `skipped`（`delivery_blocked_reason=duplicate_outbound_same_turn`，见

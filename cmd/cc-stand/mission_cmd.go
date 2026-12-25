@@ -15,6 +15,7 @@ import (
 )
 
 const missionUsage = `usage: cc-stand mission <command>
+  replay --stdin                        离线回放单个 CC 的触发消息（JSON 数组，不写入）
   start --stdin                         创建事项记录（JSON: goal, context, request_id）
   list [--scope originated|received]     查询我发起或参与的事项
   show <id> [--offset N] [--limit N]      查看记录及关联内部往来
@@ -40,6 +41,19 @@ func runMissionCommand(args []string, stdin io.Reader, stdout io.Writer) error {
 	}
 	op := args[0]
 	switch op {
+	case "replay":
+		if len(args) != 2 || args[1] != "--stdin" {
+			return errors.New("usage: cc-stand mission replay --stdin")
+		}
+		var samples []bridge.MissionSample
+		if err := decodeMissionStdin(stdin, &samples); err != nil || samples == nil {
+			return errors.New("请提供一个 JSON 消息数组（最多 256 KiB）")
+		}
+		result, err := bridge.ObserveMissions(samples)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(stdout).Encode(result)
 	case "start", "list", "show", "update", "archive":
 	default:
 		return fmt.Errorf("unknown mission command %q\n%s", op, missionUsage)

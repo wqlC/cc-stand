@@ -167,6 +167,22 @@ describe("Sidebar", () => {
     await vi.waitFor(() => expect(screen.queryByRole("dialog", { name: "添加对话" })).not.toBeInTheDocument())
   })
 
+  it("keeps the group title for display and routes messages by openConversationId", async () => {
+    backend()
+    const post = vi.spyOn(api, "post").mockResolvedValue(subscriptions[0])
+    const { user } = mount()
+    await user.click(await screen.findByRole("button", { name: "添加对话" }))
+    const dialog = within(await screen.findByRole("dialog", { name: "添加对话" }))
+    await user.click(dialog.getByRole("radio", { name: "群" }))
+    await user.type(dialog.getByRole("textbox", { name: "找群" }), "发布{Enter}")
+    await user.click(await within(await dialog.findByRole("list", { name: "结果" })).findByRole("button"))
+    await user.click(dialog.getByRole("button", { name: "添加" }))
+    await vi.waitFor(() => expect(post).toHaveBeenCalledWith("/api/subscriptions", {
+      name: "发布群", platform: "dingtalkdws",
+      source: { type: "group", target: "cid-9", conversation_id: "cid-9", profile: "" },
+    }))
+  })
+
   it("offers 新建 Stand next to the Stand heading", async () => {
     backend()
     const { user } = mount()

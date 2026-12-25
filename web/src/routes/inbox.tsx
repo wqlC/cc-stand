@@ -4,6 +4,7 @@ import { Inbox as InboxIcon } from "lucide-react"
 import { useSubscriptions } from "@/api/queries"
 import { useMissionDetail, useMissionRecords } from "@/api/missions"
 import { MissionPanelBody, type MissionPanelView } from "@/components/missions/mission-panel"
+import { MissionObserver } from "@/components/missions/mission-observer"
 import type { Subscription } from "@/types/api"
 import { cn } from "@/lib/utils"
 import { useAppStore } from "@/stores/app-store"
@@ -126,7 +127,12 @@ export function InboxPage() {
               ) : missionPanel?.kind === "detail" ? (
                 <MissionPanelBody subscriptionId={subscription.id} view={missionPanel} selectedId={visibleRecord?.id} onSelect={openMission} />
               ) : (
-                <ConversationActivity key={activityKind ?? "all"} subscriptionId={subscription.id} initialKind={activityKind} onOpenMission={openMission} />
+                <>
+                  {subscription.source.type === "group" && (
+                    <div className="px-4 pt-4 sm:px-5"><MissionObserver key={subscription.id} subscriptionId={subscription.id} /></div>
+                  )}
+                  <ConversationActivity key={activityKind ?? "all"} subscriptionId={subscription.id} initialKind={activityKind} onOpenMission={openMission} />
+                </>
               )}
             </ConversationSidePanel>
           )}

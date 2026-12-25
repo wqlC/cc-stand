@@ -38,7 +38,7 @@ const (
 	blockedSuggestRestart   = "restart"
 )
 
-// BlockedInboxItems 聚合所有订阅中阻塞 Round 推进的条目：item 为 failed，
+// BlockedInboxItems 聚合所有订阅中需要恢复的投递：有可重试动作的失败计划，
 // 或任一 attempt 处于 unknown/sending/不可确认状态。终态条目不出现。
 // 结果按账龄从长到短排序。
 func (e *Engine) BlockedInboxItems(now time.Time) []BlockedInboxEntry {
@@ -94,8 +94,13 @@ func blockedDeliveryState(item *InboxItem) (string, bool) {
 	if hasSending {
 		return blockedDeliverySending, true
 	}
-	if item.Status == StatusFailed {
-		return blockedDeliveryFailed, true
+	// Agent 启动失败也会标记 failed，但只有已有计划的投递才能走批量重试。
+	if item.Status == StatusFailed && item.ActionPlan != nil {
+		for _, attempt := range item.ActionAttempts {
+			if actionAttemptRetryable(attempt) {
+				return blockedDeliveryFailed, true
+			}
+		}
 	}
 	return "", false
 }

@@ -41,6 +41,14 @@ func (s *Server) handleMissionRecords(w http.ResponseWriter, r *http.Request) (a
 		owner = true
 		path := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/missions"), "/")
 		if r.Method == http.MethodGet {
+			if path == "observe" {
+				w.Header().Set("Cache-Control", "no-store")
+				result, err := s.engine.observeCC(r.Context(), r.URL.Query().Get("subscription_id"), r.URL.Query().Get("cc_id"))
+				if err != nil {
+					return nil, missionAPIError(err)
+				}
+				return result, nil
+			}
 			if path != "" {
 				op = "show"
 				req.ID = path
@@ -116,7 +124,7 @@ func missionAPIError(err error) error {
 	switch err.Error() {
 	case "continuation_internal_only", "continuation_forbidden", "mission_access_denied", "mission_origin_required", "cross_subscription_messages_disabled", "turn_context_forbidden":
 		status = http.StatusForbidden
-	case "stale_turn", "request_id_conflict", "participant_endpoint_changed", "turn_context_unavailable":
+	case "stale_turn", "request_id_conflict", "participant_endpoint_changed", "turn_context_unavailable", "observation_identity_conflict":
 		status = http.StatusConflict
 	case "reply_message_not_found":
 		status = http.StatusNotFound

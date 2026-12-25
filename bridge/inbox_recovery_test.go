@@ -244,6 +244,26 @@ func TestBatchDismissAcceptsDraftAndFailedOnly(t *testing.T) {
 	}
 }
 
+func TestBlockedInboxExcludesFailuresWithoutRetryablePlan(t *testing.T) {
+	engine, _, id := newActionPlanEngineFixture(t, dingconfig.SendPolicyAuto)
+	engine.updateItem(id, func(i *InboxItem) {
+		i.Status = StatusFailed
+		i.Error = "signal: killed"
+		i.ActionPlan = nil
+		i.ActionAttempts = nil
+	})
+	if rows := engine.BlockedInboxItems(time.Now()); len(rows) != 0 {
+		t.Fatalf("agent startup failure listed for delivery retry: %+v", rows)
+	}
+	if got := engine.store.ItemSnapshot(id); got.Status != StatusFailed || got.Error != "signal: killed" {
+		t.Fatal("original failure must remain available in the conversation")
+	}
+	seedBlockedItem(t, engine, id, StatusFailed, []seededAttempt{{status: ActionDeliverySent}}, time.Now())
+	if rows := engine.BlockedInboxItems(time.Now()); len(rows) != 0 {
+		t.Fatalf("already delivered attempt listed for retry: %+v", rows)
+	}
+}
+
 func TestBlockedInboxAggregatesAcrossSubscriptions(t *testing.T) {
 	engine, _, failedID := newActionPlanEngineFixture(t, dingconfig.SendPolicyAuto)
 	handler := mustNewServer(t, "", engine.cfg, engine).Handler()

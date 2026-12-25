@@ -80,7 +80,7 @@ export function AddConversationDialog({ open, onOpenChange }: { open: boolean; o
             source: { type: "user", target: person.name, target_open_id: person.openDingTalkId, profile: person.profile ?? "" } as SubscriptionSource }))
         : nextKind === "group"
           ? (await searchGroup(text, current.name)).map(group => ({ key: group.openConversationId, label: group.title, detail: `${group.memberCount} 人`,
-              source: { type: "group", target: group.title, conversation_id: group.openConversationId, profile: group.profile ?? "" } as SubscriptionSource }))
+              source: { type: "group", target: group.openConversationId, conversation_id: group.openConversationId, profile: group.profile ?? "" } as SubscriptionSource }))
           : (await fetchTopConversations(50, false, current.name)).map(conversation => ({ key: conversation.id, label: conversation.title,
               detail: conversation.source.type === "group" ? "群" : "单聊", source: conversation.source }))
       if (ticket === generation.current) setResults(found)
