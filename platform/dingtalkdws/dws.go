@@ -3434,6 +3434,14 @@ func parseMessageCreateTime(value string) time.Time {
 	return time.Time{}
 }
 
+// HasSecondPrecision reports whether history supplied only a wall-clock
+// second. A numeric timestamp ending in 000 is still an exact timestamp.
+func HasSecondPrecision(msg Message) bool {
+	return msg.CreateTimeUnixMilli > 0 && msg.CreateTimeUnixMilli%1000 == 0 &&
+		len(strings.TrimSpace(msg.CreateTime)) == len("2006-01-02 15:04:05") &&
+		firstInt64(msg.Raw, "createAt", "createTimeMillis", "timestamp") == 0
+}
+
 func normalizeMessage(v any) Message {
 	mm, ok := v.(map[string]any)
 	if !ok {

@@ -243,6 +243,8 @@ type unreadConversationSnapshot struct {
 type conversationScanBoundary struct {
 	TimestampUnixMilli int64
 	MessageID          string
+	// UnreadTimeOnly allows second-resolution history for a DWS unread hint without an ID.
+	UnreadTimeOnly bool
 }
 
 var (
@@ -4495,6 +4497,10 @@ func (e *Engine) reconcileConversationScan(
 		}
 	}
 	requiredObserved := required.TimestampUnixMilli <= 0
+	// DWS unread can name only a millisecond, while history exposes
+	// createTime to the second. Keep this weaker evidence separate from
+	// exact matches so it can never advance coverage to the requested end.
+	unreadSecondSeen := false
 	count := 0
 	fetch := func(source dingconfig.SourceConfig) (bool, error) {
 		return readPlatformHistory(ctx, adapter, source, start, end, func(page []platformapi.Message, latest time.Time) error {
@@ -4505,6 +4511,14 @@ func (e *Engine) reconcileConversationScan(
 			pageObservedRequired := !requiredObserved && conversationScanBoundaryObserved(required, ordered)
 			if pageObservedRequired {
 				requiredObserved = true
+			}
+			if !requiredObserved && required.UnreadTimeOnly && required.MessageID == "" && required.TimestampUnixMilli <= end.UnixMilli() {
+				for _, message := range ordered {
+					if message.CreateTimeUnixMilli/1000 == required.TimestampUnixMilli/1000 && dingtalkdws.HasSecondPrecision(message) {
+						unreadSecondSeen = true
+						break
+					}
+				}
 			}
 			ingestPage := ordered
 			trimmedAtRequiredBoundary := false
@@ -4608,6 +4622,12 @@ func (e *Engine) reconcileConversationScan(
 		return count, false, nil
 	}
 	if !requiredObserved {
+		if unreadSecondSeen {
+			// Cache the unread fingerprint without entering shared backoff.
+			// The next normal scan will overlap this page and pick up any
+			// late-indexed sibling in the same second.
+			return count, true, nil
+		}
 		return count, false, fmt.Errorf("%w: subscription %q message %q", errConversationScanBoundaryAbsent, subID, required.MessageID)
 	}
 	if err := e.store.SetConversationScanCursor(subID, end.UnixMilli()); err != nil {
@@ -4848,7 +4868,11 @@ func (e *Engine) ingestUnreadConversations(ctx context.Context, cycle *pollCycle
 		// one changed unread fingerprint cannot cause a second direct scan in the
 		// same cycle.
 		e.profileCollectorLastRun[collectorKey] = now
-		boundary := conversationScanBoundary{TimestampUnixMilli: snapshot.LastMessageUnixMilli, MessageID: snapshot.LastMessageID}
+		boundary := conversationScanBoundary{
+			TimestampUnixMilli: snapshot.LastMessageUnixMilli,
+			MessageID:          snapshot.LastMessageID,
+			UnreadTimeOnly:     snapshot.LastMessageID == "",
+		}
 		if snapshot.UnreadCount > 0 && boundary.TimestampUnixMilli <= 0 {
 			if boundary.MessageID == "" {
 				backoff := e.recordProfilePollFailure(collectorKey, now, nil)

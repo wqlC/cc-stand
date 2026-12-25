@@ -264,6 +264,72 @@ echo '{"success":true,"result":{"messages":[{"openMessageId":"m-page-1","openCon
 	}
 }
 
+func TestUnreadMillisecondHintWithSecondHistory(t *testing.T) {
+	for _, tc := range []struct {
+		name, extraHint, extraTime string
+		accept                     bool
+	}{
+		{"second-only", "", "", true},
+		{"different-id", `,"lastMessage":{"openMessageId":"other"}`, "", false},
+		{"exact-earlier", "", `,"timestamp":%d`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "dws")
+			at := time.Date(2026, 8, 20, 18, 0, 0, 0, time.Local)
+			now := at.Add(9 * time.Second)
+			extra := tc.extraTime
+			if extra != "" {
+				extra = fmt.Sprintf(extra, at.UnixMilli())
+			}
+			script := fmt.Sprintf(`#!/bin/sh
+case "$*" in
+  *"contact user get-self"*) echo '{"result":[{"orgEmployeeModel":{"orgUserName":"Owner","userId":"self","openId":"self-open"}}]}' ;;
+  *"list-unread-conversations"*)
+    echo '{"conversations":[{"openConversationId":"cid","singleChat":false,"unreadPoint":1,"lastMsgCreateAt":%d%s}]}' ;;
+  *"chat message list --group cid"*)
+    late=''
+    if test -f "%s/late"; then late=',{"openMessageId":"late","content":"late","createTime":"2026-08-20 18:00:00"}'; fi
+    echo '{"messages":[{"openMessageId":"first","content":"first","createTime":"2026-08-20 18:00:00"%s}'"$late"']}' ;;
+  *) echo '{"success":true,"result":[]}' ;;
+esac
+`, at.UnixMilli()+987, tc.extraHint, dir, extra)
+			if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			sub := dingconfig.SubscriptionConfig{
+				ID: "sub", Platform: "dingtalkdws", TriggerScope: "none",
+				Source: dingconfig.SourceConfig{Type: "group", Target: "cid"},
+			}
+			engine, store := newConversationScanTestEngine(t, bin, sub)
+			engine.pollNow = func() time.Time { return now }
+			if n, err := engine.PollOnce(context.Background()); err != nil || n != 1 || !store.Seen(sub.ID, "first") {
+				t.Fatalf("initial scan = %d, %v", n, err)
+			}
+			key := subscriptionConversationCollectorKey(sub.Platform, "", sub.ID)
+			if engine.profileCollectorReady(key, now) != tc.accept || (len(engine.unreadConversationState) == 1) != tc.accept {
+				t.Fatalf("unexpected backoff or fingerprint: %+v, %+v", engine.profilePollBackoffs, engine.unreadConversationState)
+			}
+			if got := store.ConversationScanCursor(sub.ID); got != at.UnixMilli() {
+				t.Fatalf("cursor = %d, want only the observed second", got)
+			}
+			if !tc.accept {
+				return
+			}
+			if err := os.WriteFile(filepath.Join(dir, "late"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			now = now.Add(2 * time.Minute)
+			if n, err := engine.PollOnce(context.Background()); err != nil || n != 1 || !store.Seen(sub.ID, "late") {
+				t.Fatalf("periodic scan = %d, %v; want only late sibling", n, err)
+			}
+			if len(store.LoadMessages(sub.ID, 0, 0, 10)) != 2 || store.ConversationScanCursor(sub.ID) != now.UnixMilli() {
+				t.Fatal("expected two unique messages and complete coverage")
+			}
+		})
+	}
+}
+
 func TestPollOncePeriodicallyScansConversationMissingFromUnread(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "dws")

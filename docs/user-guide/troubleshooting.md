@@ -1,5 +1,13 @@
 # 故障排查
 
+## DWS 未读消息扫描边界警告
+
+`unread conversation scan failed` 中的 `did not observe required boundary message`
+表示会话历史暂时无法确认未读列表提示的最新消息。已拉到的较早消息可能已经入库。
+当提示不含 ID 且历史只精确到秒时，系统会按同秒核对，并在后续扫描中重读这一秒。
+有明确 ID 时仍需等这条消息出现。偶发警告可观察后续补扫。若持续出现，请核对相同
+组织和会话的历史、消息 ID 和本地记录，避免手动跳过游标或重发群消息。
+
 ## 消息事件连接降级为轮询
 
 日志中的 `message event consumer ready` 表示个人 Stream 消费者已就绪；
