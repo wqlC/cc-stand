@@ -1179,6 +1179,17 @@ func (cs *codexSession) Close() error {
 		}
 	})
 	cs.alive.Store(false)
+	// Output-only callers close on turn.completed, before exec has flushed
+	// its final diagnostics and exited. Give that one process a bounded drain.
+	if cs.outputOnly && cs.turnCompleted.Load() {
+		if active := cs.activeExecs(); len(active) == 1 {
+			select {
+			case <-active[0].done:
+			case <-cs.ctx.Done():
+			case <-time.After(codexTurnExitTimeout):
+			}
+		}
+	}
 	cs.cancel()
 	done := make(chan struct{})
 	go func() {

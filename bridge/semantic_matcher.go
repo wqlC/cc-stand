@@ -175,65 +175,77 @@ type agentMatcher struct {
 }
 
 func (m agentMatcher) Match(ctx context.Context, event MatchEvent, conditions []MatchCondition) (MatchResult, error) {
-	dir, err := os.MkdirTemp("", "cc-stand-match-")
+	payload, err := matchPayload(event, conditions)
 	if err != nil {
 		return MatchResult{}, err
 	}
-	defer func() { _ = os.RemoveAll(dir) }()
-	opts := m.profile.ToOptions(dir)
-	opts["work_dir"] = dir
-	opts["system_prompt"] = matchInstructions
-	agent, err := m.e.agents().Create(m.profile.Type, opts)
+	content, err := m.e.runToolless(ctx, m.profile, matchInstructions, matchSchema, payload)
 	if err != nil {
-		return MatchResult{}, &matchFailure{kind: "unavailable"}
+		return MatchResult{}, err
+	}
+	return parseMatches(content, event, conditions)
+}
+
+// runToolless always starts an isolated session. No fallback to normal tools.
+func (e *Engine) runToolless(ctx context.Context, profile dingconfig.AgentConfig, instructions, schema string, payload []byte) (string, error) {
+	dir, err := os.MkdirTemp("", "cc-stand-match-")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	opts := profile.ToOptions(dir)
+	opts["work_dir"] = dir
+	opts["system_prompt"] = instructions
+	agent, err := e.agents().Create(profile.Type, opts)
+	if err != nil {
+		return "", &matchFailure{kind: "unavailable"}
 	}
 	defer func() { _ = agent.Stop() }()
 	var session agentruntime.AgentSession
 	switch a := agent.(type) {
 	case agentruntime.StructuredToollessSessionStarter:
-		session, err = a.StartToollessSessionWithSchema(ctx, matchSchema)
+		session, err = a.StartToollessSessionWithSchema(ctx, schema)
 	case agentruntime.ToollessSessionStarter:
 		session, err = a.StartToollessSession(ctx)
 	default:
-		return MatchResult{}, &matchFailure{kind: "unavailable"}
+		return "", &matchFailure{kind: "unavailable"}
 	}
 	if err != nil {
-		return MatchResult{}, err
+		return "", err
 	}
 	if c, ok := session.(agentruntime.EphemeralSessionCloser); ok {
 		defer func() { _ = c.CloseEphemeral() }()
 	} else {
 		defer func() { _ = session.Close() }()
 	}
-	payload, err := matchPayload(event, conditions)
-	if err != nil {
-		return MatchResult{}, err
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
 	if err = session.Send(string(payload), nil, nil); err != nil {
-		return MatchResult{}, err
+		return "", err
 	}
 	var out strings.Builder
 	for {
 		select {
 		case <-ctx.Done():
-			return MatchResult{}, ctx.Err()
+			return "", ctx.Err()
 		case ev, ok := <-session.Events():
 			if !ok {
-				return MatchResult{}, errMatchFormat
+				return "", errMatchFormat
 			}
 			switch ev.Type {
 			case agentruntime.EventError:
-				return MatchResult{}, &matchFailure{kind: "error"}
+				return "", &matchFailure{kind: "error"}
 			case agentruntime.EventToolUse, agentruntime.EventToolResult, agentruntime.EventPermissionRequest:
-				return MatchResult{}, errMatchRejected
+				return "", errMatchRejected
 			case agentruntime.EventText:
 				if out.Len()+len(ev.Content) > maxMatchOutput {
-					return MatchResult{}, errMatchFormat
+					return "", errMatchFormat
 				}
 				out.WriteString(ev.Content)
 			case agentruntime.EventResult:
 				if ev.Error != nil {
-					return MatchResult{}, classifyMatchFailure(ev.Error)
+					return "", classifyMatchFailure(ev.Error)
 				}
 				if !ev.Done {
 					continue
@@ -242,7 +254,10 @@ func (m agentMatcher) Match(ctx context.Context, event MatchEvent, conditions []
 				if strings.TrimSpace(content) == "" {
 					content = out.String()
 				}
-				return parseMatches(content, event, conditions)
+				if len(content) > maxMatchOutput {
+					return "", errMatchFormat
+				}
+				return content, nil
 			}
 		}
 	}

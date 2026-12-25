@@ -40,6 +40,33 @@ func (s *Server) handleMissionRecords(w http.ResponseWriter, r *http.Request) (a
 		}
 		owner = true
 		path := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/missions"), "/")
+		if path == "assist/analyze" {
+			w.Header().Set("Cache-Control", "no-store")
+			return s.analyzeTask(w, r)
+		}
+		if path == "assist" {
+			w.Header().Set("Cache-Control", "no-store")
+			var change *boardChange
+			switch r.Method {
+			case http.MethodGet:
+			case http.MethodPost:
+				if !s.isSameOriginBrowserControl(r) {
+					return nil, httpError{status: 403, msg: "仅限本控制台手动归单"}
+				}
+				change = new(boardChange)
+				if err := decodeMissionInternalJSON(w, r, change); err != nil {
+					return nil, httpError{status: 400, msg: "归单参数无效"}
+				}
+			default:
+				return nil, methodNotAllowed()
+			}
+			query := r.URL.Query()
+			board, err := s.engine.missionBoard(r.Context(), query.Get("subscription_id"), query.Get("cc_id"), change)
+			if err != nil {
+				return nil, missionAPIError(err)
+			}
+			return board, nil
+		}
 		if r.Method == http.MethodGet {
 			if path == "observe" {
 				w.Header().Set("Cache-Control", "no-store")
@@ -124,7 +151,7 @@ func missionAPIError(err error) error {
 	switch err.Error() {
 	case "continuation_internal_only", "continuation_forbidden", "mission_access_denied", "mission_origin_required", "cross_subscription_messages_disabled", "turn_context_forbidden":
 		status = http.StatusForbidden
-	case "stale_turn", "request_id_conflict", "participant_endpoint_changed", "turn_context_unavailable", "observation_identity_conflict":
+	case "mission_board_conflict", "stale_turn", "request_id_conflict", "participant_endpoint_changed", "turn_context_unavailable", "observation_identity_conflict":
 		status = http.StatusConflict
 	case "reply_message_not_found":
 		status = http.StatusNotFound

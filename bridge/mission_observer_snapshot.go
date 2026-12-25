@@ -42,10 +42,14 @@ func (e *Engine) observeCC(ctx context.Context, subID, ccID string) (MissionObse
 // Copy only the fields used for replay. Never hydrate archived items or mutate
 // a stored message; run classification after releasing the store lock.
 func (s *Store) observationInputs(ctx context.Context, sub dingconfig.SubscriptionConfig, rule CCRule) ([]MissionSample, error) {
-	endpoint := missionEndpointRef(sub)
-	conversation := cmp.Or(sub.Source.ConversationID, sub.Source.Target)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.observationInputsLocked(ctx, sub, rule)
+}
+
+func (s *Store) observationInputsLocked(ctx context.Context, sub dingconfig.SubscriptionConfig, rule CCRule) ([]MissionSample, error) {
+	endpoint := missionEndpointRef(sub)
+	conversation := cmp.Or(sub.Source.ConversationID, sub.Source.Target)
 	anchors := make(map[string][]string)
 	for _, record := range s.state.MissionRecords {
 		if record.ArchivedAt == nil && record.OriginSubscriptionID == sub.ID && record.Endpoints[sub.ID] == endpoint {

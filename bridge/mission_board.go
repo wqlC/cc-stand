@@ -1,0 +1,227 @@
+package bridge
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"unicode/utf8"
+)
+
+// Private to the owner. Never use these notes as cross-Stand MissionRecord
+// context or as a request to execute a turn.
+type missionBoard struct {
+	Binding  string      `json:"binding"`
+	Revision int64       `json:"revision"`
+	Tasks    []boardTask `json:"tasks"`
+}
+
+type boardTask struct {
+	ID     string       `json:"id"`
+	Title  string       `json:"title"`
+	State  string       `json:"state"`
+	Note   string       `json:"note"`
+	Inputs []boardInput `json:"inputs"`
+}
+
+type boardInput struct {
+	ItemID    string `json:"item_id"`
+	MessageID string `json:"message_id"`
+}
+
+type boardChange struct {
+	Binding  string     `json:"binding"`
+	Revision int64      `json:"revision"`
+	Op       string     `json:"op"`
+	TaskID   string     `json:"task_id"`
+	Title    string     `json:"title"`
+	Note     string     `json:"note"`
+	State    string     `json:"state"`
+	Input    boardInput `json:"input"`
+}
+
+var errBoardConflict = errors.New("mission_board_conflict")
+
+func (e *Engine) missionBoard(ctx context.Context, subID, ccID string, change *boardChange) (*missionBoard, error) {
+	return e.accessBoard(ctx, subID, ccID, change, nil)
+}
+
+func (e *Engine) accessBoard(ctx context.Context, subID, ccID string, change *boardChange, analysis *boardAnalysis) (*missionBoard, error) {
+	e.pollMu.RLock()
+	defer e.pollMu.RUnlock()
+	sub, ok := e.rawSubscriptionLocked(subID)
+	e.ccs.mu.RLock()
+	defer e.ccs.mu.RUnlock()
+	b, found := e.ccs.byCC[ccID]
+	rule := b.rule
+	if !ok || sub.ID != subID || !sub.IsEnabled() || sub.Source.Type != "group" || !found || b.broken != "" || rule.ID != ccID || rule.State != CCStateActive || rule.Source != (CCSource{Kind: CCSourceConversation, Ref: subID}) {
+		return nil, errors.New("mission_access_denied")
+	}
+	binding := missionDigest("board-v1", subID, missionEndpointRef(sub), sub.Source.ConversationID, ccVersion(rule))
+	s := e.store
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.db == nil {
+		return nil, errors.New("store closed")
+	}
+	tx, err := s.db.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	board, err := readBoard(ctx, tx, subID, binding)
+	if err != nil {
+		return nil, err
+	}
+	if analysis != nil {
+		if analysis.Binding != binding || board.Revision != analysis.Revision {
+			return nil, errBoardConflict
+		}
+		samples, err := s.observationInputsLocked(ctx, sub, rule)
+		if err != nil {
+			return nil, err
+		}
+		analysis.profile, err = agentConfigFrom(e.cfg, deriveCCSub(sub, b), "proxy", e.agents())
+		if err != nil {
+			return nil, err
+		}
+		return board, analysis.collect(board, samples)
+	}
+	if change == nil {
+		return board, nil
+	}
+	if change.Binding != binding || board.Revision != change.Revision {
+		return nil, errBoardConflict
+	}
+	if change.Op == "create" || change.Op == "attach" {
+		samples, err := s.observationInputsLocked(ctx, sub, rule)
+		if err != nil {
+			return nil, err
+		}
+		matches := 0
+		for _, sample := range samples {
+			if sample.ID == change.Input.MessageID {
+				if sample.itemID != change.Input.ItemID {
+					return nil, errBoardConflict
+				}
+				matches++
+			}
+		}
+		if matches != 1 {
+			return nil, errBoardConflict
+		}
+	}
+	if err := board.apply(*change); err != nil {
+		return nil, err
+	}
+	board.Revision++
+	raw, err := json.Marshal(board)
+	if err != nil {
+		return nil, err
+	}
+	if _, err = tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS mission_boards (
+ sub_id TEXT NOT NULL, binding TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY(sub_id,binding))`); err != nil {
+		return nil, err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO mission_boards(sub_id,binding,data) VALUES(?,?,?)
+ ON CONFLICT(sub_id,binding) DO UPDATE SET data=excluded.data`, subID, binding, raw); err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return board, nil
+}
+
+func readBoard(ctx context.Context, tx *sql.Tx, subID, binding string) (*missionBoard, error) {
+	empty := &missionBoard{Binding: binding, Tasks: []boardTask{}}
+	var exists bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='mission_boards')").Scan(&exists); err != nil {
+		return nil, err
+	}
+	if !exists {
+		return empty, nil
+	}
+	var raw []byte
+	err := tx.QueryRowContext(ctx, "SELECT data FROM mission_boards WHERE sub_id=? AND binding=?", subID, binding).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return empty, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var board missionBoard
+	if err = json.Unmarshal(raw, &board); err != nil {
+		return nil, err
+	}
+	if board.Binding != binding || board.Revision < 1 || board.Tasks == nil {
+		return nil, errBoardConflict
+	}
+	return &board, nil
+}
+
+func (b *missionBoard) apply(c boardChange) error {
+	var target *boardTask
+	if c.Op == "attach" || c.Op == "create" {
+		count := 0
+		for _, task := range b.Tasks {
+			count += len(task.Inputs)
+			for _, in := range task.Inputs {
+				if in.MessageID == c.Input.MessageID {
+					return errBoardConflict
+				}
+			}
+		}
+		if count >= 1000 {
+			return errBoardConflict
+		}
+	}
+	if c.Op == "create" {
+		title := strings.TrimSpace(c.Title)
+		if title == "" || utf8.RuneCountInString(title) > 80 || len(b.Tasks) >= 100 || c.TaskID != "" {
+			return errBoardConflict
+		}
+		b.Tasks = append(b.Tasks, boardTask{ID: fmt.Sprintf("T%03d", b.Revision+1), Title: title, State: "open", Inputs: []boardInput{c.Input}})
+		return nil
+	}
+	for i := range b.Tasks {
+		if b.Tasks[i].ID == c.TaskID {
+			target = &b.Tasks[i]
+			break
+		}
+	}
+	if target == nil {
+		return errBoardConflict
+	}
+	closed := target.State == "done" || target.State == "stopped"
+	if closed && !(c.Op == "state" && c.State == "open") {
+		return errBoardConflict
+	}
+	switch c.Op {
+	case "attach":
+		target.Inputs = append(target.Inputs, c.Input)
+		target.State = "open"
+	case "detach":
+		idx := slices.Index(target.Inputs, c.Input)
+		if idx < 0 {
+			return errBoardConflict
+		}
+		target.Inputs = slices.Delete(target.Inputs, idx, idx+1)
+	case "note":
+		if utf8.RuneCountInString(c.Note) > 1000 {
+			return errBoardConflict
+		}
+		target.Note = strings.TrimSpace(c.Note)
+	case "state":
+		if !slices.Contains([]string{"open", "waiting", "done", "stopped"}, c.State) || target.State == c.State {
+			return errBoardConflict
+		}
+		target.State = c.State
+	default:
+		return errBoardConflict
+	}
+	return nil
+}

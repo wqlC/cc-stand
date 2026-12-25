@@ -6,6 +6,7 @@ import { api } from "@/api/client"
 import type { InboxItem, MissionRecord } from "@/types/api"
 import { MissionDetail, MissionPanelBody } from "./mission-panel"
 import { MissionObserver } from "./mission-observer"
+import { MissionBoard } from "./mission-board"
 import { InternalMessageCard } from "@/components/timeline/internal-message-card"
 
 vi.mock("@tanstack/react-router", () => ({
@@ -41,6 +42,57 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
 describe("Mission conversation context", () => {
+  it("only submits the task key on confirmation and keeps the model result unsaved", async () => {
+    const task = { id: "T003", title: "曝光", state: "open", inputs: [{ item_id: "i", message_id: "a" }], note: "旧进展" }
+    vi.mocked(api.get).mockResolvedValue({ binding: "v1", revision: 3, tasks: [task] })
+    const post = vi.spyOn(api, "post").mockResolvedValue({ summary: "合成摘要" })
+    renderWithQuery(<MissionBoard subscriptionId="b" ccId="cc-1" rows={[]} />)
+    fireEvent.click(screen.getByText("手动归单 · 个人任务"))
+    fireEvent.click(await screen.findByText(/T003.*进行中/))
+    fireEvent.click(screen.getByText("只读分析"))
+    expect(post).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText("确认分析"))
+    expect(await screen.findByText(/合成摘要/)).toBeVisible()
+    expect(post).toHaveBeenCalledWith("/api/missions/assist/analyze?subscription_id=b&cc_id=cc-1",
+      { binding: "v1", revision: 3, task_id: "T003" }, expect.any(AbortSignal))
+    expect(screen.getByLabelText("任务进展")).toHaveValue("旧进展")
+    fireEvent.click(screen.getByText("替换编辑框内容"))
+    expect(screen.getByLabelText("任务进展")).toHaveValue("合成摘要")
+    expect(post).toHaveBeenCalledTimes(1)
+  })
+
+  it("requires explicit confirmation and never silently retries a stale change", async () => {
+    const path = "/api/missions/assist?subscription_id=b&cc_id=cc-1"
+    const board = { binding: "v1", revision: 0, tasks: [] }
+    vi.mocked(api.get).mockResolvedValue(board)
+    const input = { item_id: "item-a", message_id: "a" }
+    const next = { item_id: "item-b", message_id: "b" }
+    const task = { id: "T001", title: "曝光", state: "open", inputs: [input], note: "" }
+    const post = vi.spyOn(api, "post")
+      .mockResolvedValueOnce({ ...board, revision: 1, tasks: [task] })
+      .mockResolvedValueOnce({ ...board, revision: 2, tasks: [{ ...task, inputs: [input, next] }] })
+      .mockRejectedValueOnce(new Error("conflict"))
+    renderWithQuery(<MissionBoard subscriptionId="b" ccId="cc-1" rows={[input, next]} />)
+    expect(api.get).not.toHaveBeenCalledWith(path)
+    fireEvent.click(screen.getByText("手动归单 · 个人任务"))
+    fireEvent.change(await screen.findByLabelText("待归单消息"), { target: { value: "a" } })
+    fireEvent.change(screen.getByLabelText("任务名称"), { target: { value: "曝光" } })
+    expect(post).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText("确认建单"))
+    await screen.findByText(/T001.*进行中.*1 条/)
+    expect(post).toHaveBeenCalledWith(path, { binding: "v1", revision: 0, op: "create", title: "曝光", input })
+    fireEvent.change(screen.getByLabelText("待归单消息"), { target: { value: "b" } })
+    fireEvent.change(screen.getByLabelText("目标任务"), { target: { value: "T001" } })
+    fireEvent.click(screen.getByText("确认补充"))
+    fireEvent.click(await screen.findByText(/T001.*进行中.*2 条/))
+    expect(post).toHaveBeenCalledWith(path, { binding: "v1", revision: 1, op: "attach", task_id: task.id, input: next })
+    fireEvent.change(screen.getByLabelText("任务进展"), { target: { value: "等截图" } })
+    fireEvent.click(screen.getByText("保存进展"))
+    expect(await screen.findByRole("alert")).toHaveTextContent("刷新核对")
+    expect(post).toHaveBeenCalledTimes(3)
+    expect(post).toHaveBeenLastCalledWith(path, { binding: "v1", revision: 2, op: "note", task_id: task.id, note: "等截图" })
+  })
+
   it("observes one group CC only after selection and stops when collapsed", async () => {
     const observe = "/api/missions/observe?subscription_id=b&cc_id=cc-1"
     vi.mocked(api.get).mockImplementation(async path => {
@@ -56,7 +108,7 @@ describe("Mission conversation context", () => {
       return { records: [] }
     })
     renderWithQuery(<MissionObserver subscriptionId="b" />)
-    const toggle = await screen.findByText("任务归属观察 · 只读")
+    const toggle = await screen.findByText("任务归属观察与手动归单")
     fireEvent.click(toggle)
     const select = await screen.findByLabelText("选择观察的 CC")
     expect(screen.queryByText(/cc-2/)).not.toBeInTheDocument()

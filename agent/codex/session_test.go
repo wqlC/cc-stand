@@ -251,6 +251,45 @@ func TestBuildExecArgs_OutputOnlyDisablesToolSurfaces(t *testing.T) {
 	}
 }
 
+func TestCompletedToollessSessionDrainsBeforeCancel(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX fixture")
+	}
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "drained")
+	t.Setenv("DRAIN_MARKER", marker)
+	writeFakeCodexScript(t, dir, "#!/bin/sh\nprintf '%s\\n' '{\"type\":\"turn.completed\"}'\nsleep 0.65\ntouch \"$DRAIN_MARKER\"\n", "")
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	a, err := New(map[string]any{"work_dir": dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Stop()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	session, err := a.(*Agent).StartToollessSession(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := session.Send("synthetic", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case ev := <-session.Events():
+		if ev.Type != agentruntime.EventResult || !ev.Done {
+			t.Fatalf("unexpected event: %v", ev.Type)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err := session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatal("process was interrupted after its completed event")
+	}
+}
+
 func TestStartToollessSessionUsesIsolatedTemporaryWorkspace(t *testing.T) {
 	configuredWorkDir := t.TempDir()
 	binDir := t.TempDir()

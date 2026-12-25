@@ -4,6 +4,7 @@ import { api } from "@/api/client"
 import { useCCList } from "@/api/stands"
 import { useStands } from "@/stand/api"
 import { useAppStore } from "@/stores/app-store"
+import { MissionBoard } from "./mission-board"
 
 const labels = { known: "已有事项", new: "建议新组", attach: "建议关联", review: "待确认", ignore: "可忽略" }
 interface Observation {
@@ -15,7 +16,7 @@ export function MissionObserver({ subscriptionId }: { subscriptionId: string }) 
   const [open, setOpen] = useState(false)
   return (
     <details className="mb-4 rounded-md border border-border p-3 text-xs" onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary className="cursor-pointer font-medium text-primary">任务归属观察 · 只读</summary>
+      <summary className="cursor-pointer font-medium text-primary">任务归属观察与手动归单</summary>
       {open && <ObservationList key={subscriptionId} subscriptionId={subscriptionId} />}
     </details>
   )
@@ -48,6 +49,7 @@ function ObservationList({ subscriptionId }: { subscriptionId: string }) {
       {cc && (result.error ? <p role="alert">观察不可用，请核对群和 CC 状态。</p> : result.isPending ? <p>读取中…</p> : (
         <>
           <p className="text-text-muted">{result.data.truncated ? "仅显示最近 200 条" : `常驻窗口内共 ${result.data.suggestions.length} 条`} · 最新在前</p>
+          <MissionBoard key={cc.id + cc.binding_version} subscriptionId={subscriptionId} ccId={cc.id} rows={result.data.suggestions} />
           <ol className="max-h-72 overflow-auto">
             {result.data.suggestions.slice().reverse().map(row => (
               <li key={row.message_id} className="border-t border-border py-2">

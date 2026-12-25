@@ -39,6 +39,7 @@ import (
 )
 
 type Server struct {
+	boardAnalysisMu    sync.Mutex
 	historyPages       historyPageCache
 	engine             *Engine
 	plugins            *PluginManager

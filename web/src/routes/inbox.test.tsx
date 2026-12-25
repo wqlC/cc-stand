@@ -124,7 +124,7 @@ describe("InboxPage", () => {
 
     await user.click(side.getByRole("tab", { name: "动态" }))
     expect(side.getByText("动态列表")).toBeInTheDocument()
-    expect(side.getByText("任务归属观察 · 只读")).toBeVisible()
+    expect(side.getByText("任务归属观察与手动归单")).toBeVisible()
     await user.click(side.getByRole("button", { name: "返回对话" }))
     expect(screen.queryByRole("complementary", { name: "对话侧栏" })).not.toBeInTheDocument()
   })
