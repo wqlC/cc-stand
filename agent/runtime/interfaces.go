@@ -48,6 +48,10 @@ type Agent interface {
 	Stop() error
 }
 
+// ErrResumeWriterBusy means the provider explicitly rejected the requested
+// session during resume, before any user input was sent.
+var ErrResumeWriterBusy = errors.New("session resume rejected by active writer")
+
 // SessionForker creates a separate provider session from an existing one.
 // A fork must never resume the source ID as the writable target. Adapters
 // without a native fork operation leave this interface unimplemented.

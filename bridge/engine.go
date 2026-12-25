@@ -9098,6 +9098,12 @@ func (e *Engine) runAgentTurnOnce(ctx context.Context, sub dingconfig.Subscripti
 		// interruptTurn below, not by the session's lifetime ctx. (Mirrors the
 		// proxy-init path which also starts the session on context.Background.)
 		sess, err := rt.agent.StartSession(context.Background(), sid)
+		if role == "proxy" && rt.ccID != "" && sid != "" && errors.Is(err, agentruntime.ErrResumeWriterBusy) {
+			sess, err = e.forkBusyCCSession(turnCtx, sKey, rt, sid)
+			if err != nil {
+				return "", fmt.Errorf("%w: %w", errNotDelivered, err)
+			}
+		}
 		if err != nil {
 			// 会话尚未建立，消息未送达；标记为 not-delivered 以保留游标。
 			if isMissingResumeSessionError(err) {

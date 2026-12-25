@@ -1,5 +1,16 @@
 # Proxy / Execution Session Context Cap
 
+## CC 恢复遇到写锁
+
+同一 CC 的多轮消息需要恢复已保存的会话。桌面端也可能持有此前创建的线程，
+即使 cc-stand 已重启，原写锁也可能仍然有效。已通过运行时元数据校验的 CC Proxy
+只有在恢复阶段明确收到对应线程的写入冲突时，才允许使用一次原生分叉。
+分叉继承已保存的历史，之后两边独立。它不修改旧会话、锁或桌面端进程。
+在当前运行时的提交锁内持久化新 ID，提交成功才允许发送本轮输入。
+若分叉失败、ID 相同、运行时失效或写盘失败，保留未送达语义，不自动重放。
+这一路径与上下文轮换、外部会话接管及 Execution 分开。已送达或送达状态不明的输入
+不得通过此机制重试，既有失败记录也不会自动重跑。
+
 历史 session summary 清洗覆盖 normal `-r`、DirectSend `-d`、execution `-exec` 和 progress `-progress`
 bridge-owned ID。迁移先写入不含原文的 SHA-256/长度/版本审计承诺；承诺文件完成后不可读，成功后才
 ClearSession 并原子重写，失败保持 session 与 summary 原样。精确 metadata heading 才会被移除，普通

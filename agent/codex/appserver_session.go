@@ -37,6 +37,20 @@ type rpcError struct {
 	Message string `json:"message"`
 }
 
+// Only an explicit resume rejection can authorize changing a CC's writer.
+// A similar message on turn/start has different delivery semantics.
+func (r *rpcError) requestError(method string, params any) error {
+	message := strings.TrimSpace(r.Message)
+	if method == "thread/resume" && r.Code == -32600 {
+		req, _ := params.(map[string]any)
+		id, _ := req["threadId"].(string)
+		if id != "" && message == "thread "+id+" already has an active writer" {
+			return agentruntime.ErrResumeWriterBusy
+		}
+	}
+	return errors.New(message)
+}
+
 type initResponse struct {
 	ProtocolVersion string `json:"protocolVersion"`
 }
@@ -1943,7 +1957,7 @@ func (s *appServerSession) requestWithTimeout(method string, params any, out any
 	select {
 	case resp := <-ch:
 		if resp.Error != nil {
-			return fmt.Errorf("%s", strings.TrimSpace(resp.Error.Message))
+			return resp.Error.requestError(method, params)
 		}
 		if out != nil {
 			if err := json.Unmarshal(resp.Result, out); err != nil {

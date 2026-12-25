@@ -1,5 +1,18 @@
 # 智能体核心交互变更验证规范
 
+## CC 的 Codex 写锁恢复（L2）
+
+L1 通过 TestWriterBusyRequiresExactResumeRejection 校验恢复方法、错误码和线程标识。
+TestCCWriterRecovery 验证一次分叉、先保存后发送、分叉失败原绑定不变，以及非 CC 会话不切换。
+L2 使用本机 Codex CLI 0.174.0 与临时 HOME 创建真实的并发写锁，注入一条虚构历史记录，
+第二个进程恢复被拒绝，原进程存活，独立分支 ID 不同且回读到合成历史。测试不提交真实模型请求。
+
+```sh
+CC_STAND_WRITER_REPLAY=1 go test -race -tags ccstand_oss ./agent/codex ./bridge -count=1 -run '^Test(WriterBusy|CCWriterRecovery)' -v
+```
+
+未重放真实业务消息。详见[会话恢复约束](session-context-cap.md)。
+
 ## 任务接管（路由 L2，业务副作用 L3）
 
 L1 用临时数据库和合成程序覆盖重复提交、已排队消息重投、可信引用、接管切换、晚到结果、

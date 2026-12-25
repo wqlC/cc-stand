@@ -7,6 +7,11 @@
 
 ## 目标
 
+Codex App Server 的 thread/resume 对指定线程返回 -32600 且明确提示该线程已有写入方时，
+adapter 返回 ErrResumeWriterBusy。其他 RPC 方法、其他线程、超时、网络错误不使用这个标记。
+是否分叉由 bridge 决定，详见[CC 恢复遇到写锁](session-context-cap.md)。沿用既有 App Server
+原生 thread/fork，不改变外部会话续写与发现策略。
+
 Codex 的无工具单轮 CLI 在进程退出前发出 turn.completed。收到终态后关闭此类会话时，
 沿用轮次退出时限（默认 8 秒）给 CLI 正常退出，避免已经取得结果又主动杀掉进程。未完成、上层取消和
 常规会话不等待此窗口。超过窗口仍按既有取消与回收路径处理，不屏蔽错误。
