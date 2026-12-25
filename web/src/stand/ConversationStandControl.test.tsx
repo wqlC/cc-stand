@@ -63,6 +63,9 @@ function backend({ routing, deadlines = {}, cc = [ownTake], inbox = [], subscrip
   const state = { cc: [...cc, directTake], stands: [...standInfos], subscriptions: [...subscriptions] }
   const get = vi.spyOn(api, "get").mockImplementation(async (path) => {
     if (path === "/api/stands") return { stands: state.stands }
+    if (path === "/api/cc-group-members?subscription_id=sub-1&kind=bots") return [
+      { id: "opaque-alarm", name: "告警助手" }, { id: "opaque-duty", name: "值班机器人" },
+    ]
     if (path === "/api/cc-group-members?subscription_id=sub-1") return ["A", "B", "C", "D", "E", "F"].map(
       (id, i) => ({ id, name: ["小林", "小齐", "小马", "小吴", "小李", "小杨"][i], aliases: i === 5 ? ["未发言"] : [] }))
     if (path === "/api/cc") return { cc: state.cc, routing }
@@ -438,6 +441,58 @@ describe("ConversationStandPanel with the conversation's own unnamed Stand", () 
 })
 
 describe("ConversationStandPanel adding a stacked CC", () => {
+  it("keeps people selectable when the bot directory is inaccessible", async () => {
+    const { get } = backend()
+    const read = get.getMockImplementation()!
+    get.mockImplementation(path => path.endsWith("&kind=bots") ? Promise.reject(new ApiError(502, "无权限")) : read(path))
+    const { user } = mount(<ConversationStandPanel subscription={group} />)
+    await user.click(await screen.findByRole("button", { name: "CC 给 Stand" }))
+    await user.click(await screen.findByRole("radio", { name: "值班助手" }))
+    await user.click(screen.getByRole("button", { name: "配置高级规则" }))
+    await user.click(screen.getByRole("button", { name: /替换 @ 我/ }))
+    expect(await screen.findByText(/6 人 · 群机器人读取失败/)).toBeVisible()
+    await user.type(screen.getAllByLabelText("搜索群成员")[0], "小林")
+    await user.keyboard("{ArrowDown}{Enter}")
+    expect(screen.getByRole("button", { name: "小林" })).toHaveAttribute("aria-pressed", "true")
+  })
+
+  it("floats bot choices, supports mixed selection and restores bot sender and mention names", async () => {
+    const { put } = backend()
+    const { user } = mount(<ConversationStandPanel subscription={group} />)
+    await user.click(await screen.findByRole("button", { name: "CC 给 Stand" }))
+    await user.click(await screen.findByRole("radio", { name: "值班助手" }))
+    await user.click(screen.getByRole("button", { name: "配置高级规则" }))
+    await user.click(screen.getByRole("button", { name: /替换 @ 我/ }))
+    const [sender, mention] = screen.getAllByLabelText("搜索群成员")
+    await user.type(sender, "告警")
+    const list = await screen.findByRole("group", { name: "通讯录候选" })
+    expect(list.parentElement).toBe(screen.getByRole("dialog", { name: "高级规则" }))
+    expect(list).toHaveClass("absolute")
+    const alarm = await within(list).findByRole("button", { name: "告警助手 · 机器人" })
+    await user.click(alarm)
+    expect(alarm).toHaveAttribute("aria-pressed", "true")
+    expect(sender).toHaveValue("告警")
+    await user.clear(sender)
+    await user.click(within(list).getByRole("button", { name: "小林" }))
+    await user.keyboard("{Escape}")
+    expect(list).not.toBeInTheDocument()
+    expect(sender).toBeVisible()
+    await user.type(mention, "值班")
+    await user.click(screen.getByRole("button", { name: "值班机器人 · 机器人" }))
+    await user.type(screen.getByLabelText("正文包含"), "故障")
+    expect(screen.queryByLabelText("通讯录候选")).not.toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "应用" }))
+    await user.click(saveButton())
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    expect((put.mock.calls[0][1] as CCRule).when?.trigger_match).toEqual({ all: [
+      { field: "sender_open_id", in: ["opaque-alarm", "A"] },
+      { field: "mentioned_open_ids", in: ["opaque-duty"] }, { contains: "故障" },
+    ] })
+    await user.click(await screen.findByRole("button", { name: "高级规则，交给值班助手，已启用" }))
+    expect(await screen.findByText(/发送人（告警助手 · 机器人、小林） 且 被 @ 人（值班机器人 · 机器人）/)).toBeVisible()
+    expect(document.body).not.toHaveTextContent("opaque-")
+  })
+
   it("shows nested relationships and keeps a departed member without displaying the identifier", async () => {
     const trigger_match = { any: [
       { all: [{ field: "sender_open_id", in: ["A", "opaque-departed"] }, { contains: "曝光" }] },

@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
-import { Check, Plus, SlidersHorizontal, Trash2 } from "lucide-react"
+import { MemberPicker } from "./MemberPicker"
+import { Plus, SlidersHorizontal, Trash2 } from "lucide-react"
 import { api } from "@/api/client"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
@@ -57,9 +58,11 @@ const selectClass = "h-8 min-w-0 max-w-full rounded-md border border-border bg-s
 const actionClass = "inline-flex items-center gap-1 py-1 text-xs font-medium text-primary hover:underline"
 
 type Member = { id: string; name: string; aliases?: string[] }
-type Directory = Map<string, string>
+type Directory = Map<string, string> & { bots: Set<string> }
 
-function memberNames(members: Member[]): Directory {
+function memberNames(humans: Member[], bots: Member[]): Directory {
+  const botIDs = new Set(bots.map(bot => bot.id))
+  const members = [...bots, ...humans.filter(person => !botIDs.has(person.id))]
   const names = new Map<string, string>()
   const count = new Map<string, number>()
   for (const member of members) {
@@ -73,7 +76,8 @@ function memberNames(members: Member[]): Directory {
     seen.set(name, index)
     names.set(member.id, count.get(name)! > 1 ? name + "（同名 " + index + "）" : name)
   }
-  return names
+  for (const id of botIDs) names.set(id, names.get(id) + " · 机器人")
+  return Object.assign(names, { bots: botIDs })
 }
 
 function summary(rule: Rule, people: Directory, nested = false): string {
@@ -86,35 +90,6 @@ function summary(rule: Rule, people: Directory, nested = false): string {
   const ids = "in" in rule ? rule.in : rule.not_in
   const label = "not_in" in rule ? "排除发送人" : rule.field === "sender_open_id" ? "发送人" : "被 @ 人"
   return label + "（" + ids.map(id => people.get(id.trim()) || "未解析成员").join("、") + "）"
-}
-
-function MemberPicker({ people, ids, setIDs }: { people: Directory; ids: string[]; setIDs: (next: string[]) => void }) {
-  const [search, setSearch] = useState("")
-  const [open, setOpen] = useState(false)
-  const selected = ids.map(id => id.trim())
-  const hits = open ? [...people].filter(([, name]) => name.toLowerCase().includes(search.trim().toLowerCase())) : []
-  const toggle = (id: string) => setIDs(selected.includes(id) ? ids.filter(v => v.trim() !== id) : [...ids, id])
-  return <div className="min-w-0 space-y-2" onBlur={e => {
-    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOpen(false)
-  }}>
-    {ids.length > 0 && <div className="flex flex-wrap gap-1.5">
-      {ids.map((id, index) => <button type="button" key={index} className="max-w-full truncate rounded-md bg-primary/10 px-2 py-1 text-xs text-primary"
-        onClick={() => toggle(id.trim())}>{people.get(id.trim()) || "未解析成员 " + (index + 1)} ×</button>)}
-    </div>}
-    <Input aria-label="搜索群成员" placeholder="搜索姓名、昵称或群昵称" value={search}
-      onFocus={() => setOpen(true)} onClick={() => setOpen(true)}
-      onChange={e => { setSearch(e.target.value); setOpen(true) }} />
-    {open && <div className="max-h-44 overflow-y-auto rounded-md border border-border bg-surface p-1">
-      {hits.length === 0 && <p className="p-2 text-xs text-text-muted">没有匹配的成员</p>}
-      {hits.map(([id, name]) => <button key={id} type="button" aria-pressed={selected.includes(id)}
-        disabled={!selected.includes(id) && ids.length >= 32}
-        onMouseDown={e => e.preventDefault()}
-        onClick={() => { toggle(id); setSearch("") }}
-        className="flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-sm hover:bg-surface-muted aria-pressed:text-primary disabled:opacity-50">
-        <span className="truncate">{name}</span>{selected.includes(id) && <Check className="size-4 shrink-0" />}
-      </button>)}
-    </div>}
-  </div>
 }
 
 function Condition({ node, group, people, update }: {
@@ -189,13 +164,14 @@ export function AdvancedTrigger({ subscriptionId, value, group, onChange, onTemp
 }) {
   const [draft, setDraft] = useState<Rule | null>(null)
   const [template, setTemplate] = useState(false)
-  const directory = useQuery({
-    queryKey: ["cc-group-members", subscriptionId],
-    queryFn: () => api.get<Member[]>("/api/cc-group-members?subscription_id=" + encodeURIComponent(subscriptionId)),
+  const options = {
     enabled: group && (!!draft || editable(value)),
     retry: false, gcTime: 0, staleTime: 60_000, refetchOnWindowFocus: false,
-  })
-  const people = useMemo(() => memberNames(directory.data ?? []), [directory.data])
+  }
+  const url = "/api/cc-group-members?subscription_id=" + encodeURIComponent(subscriptionId)
+  const directory = useQuery({ ...options, queryKey: ["cc-group-members", subscriptionId], queryFn: () => api.get<Member[]>(url) })
+  const bots = useQuery({ ...options, queryKey: ["cc-group-bots", subscriptionId], queryFn: () => api.get<Member[]>(url + "&kind=bots") })
+  const people = useMemo(() => memberNames(directory.data ?? [], bots.data ?? []), [directory.data, bots.data])
   if (value != null && !editable(value)) return <p className="text-xs text-text-secondary">此 CC 含高级表达式，当前只读保留。</p>
   const err = advancedError(draft)
   return <Dialog open={draft !== null} onOpenChange={open => {
@@ -214,22 +190,26 @@ export function AdvancedTrigger({ subscriptionId, value, group, onChange, onTemp
       </div>
       <p className="break-words text-xs leading-relaxed text-text-secondary">{value ? summary(value, people) : group ? "可组合发送人、真实 @ 和关键词条件" : "可组合多个关键词条件"}</p>
     </div>
-    {draft && <DialogContent className="w-[calc(100%_-_1.5rem)] max-w-2xl gap-0 overflow-hidden p-0" onKeyDown={e => {
+    {draft && <DialogContent className="w-[calc(100%_-_1.5rem)] max-w-2xl h-[min(40rem,85vh)] gap-0 overflow-hidden p-0" onKeyDown={e => {
       if (e.key === "Enter" && e.target instanceof HTMLInputElement) e.preventDefault()
     }}>
       <div className="space-y-1 border-b border-border px-5 py-4">
         <DialogTitle>高级规则</DialogTitle>
         <DialogDescription>{template ? "应用后将替换「有人 @ 我时」，上方发送人范围仍然有效。" : "需同时满足 CC 的基础设置。最外层决定各组之间的关系。"}</DialogDescription>
       </div>
-      <div className="min-h-0 space-y-4 overflow-y-auto p-5 text-sm">
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto [scrollbar-gutter:stable] p-5 text-sm">
         {onTemplate && !template && !value && "all" in draft && draft.all.length === 1 && "contains" in draft.all[0] && draft.all[0].contains === "" &&
           <button type="button" className={actionClass} onClick={() => {
             setTemplate(true)
             setDraft({ all: [{ field: "sender_open_id", in: [] }, { field: "mentioned_open_ids", in: [] }, { contains: "" }] })
           }}>用「发送人 + 被 @ 人 + 关键词」替换 @ 我</button>}
         {group && <div className="flex items-center justify-between gap-2 text-xs text-text-secondary">
-          {directory.isFetching ? "正在读取群成员…" : directory.isError ? "无法读取完整群成员，已保留原选择" : "本群通讯录 · " + people.size + " 人"}
-          <button type="button" className={actionClass} disabled={directory.isFetching} onClick={() => void directory.refetch()}>刷新名单</button>
+          <span>
+            {directory.isFetching ? "正在读取群成员…" : directory.isError ? "群成员读取失败，已保留选择" : "本群通讯录 · " + (people.size - people.bots.size) + " 人"}
+            {" · "}{bots.isFetching ? "正在读取机器人…" : bots.isError ? "群机器人读取失败，已保留选择" : people.bots.size + " 个机器人"}
+          </span>
+          <button type="button" className={actionClass + " shrink-0"} disabled={directory.isFetching || bots.isFetching}
+            onClick={() => { void directory.refetch(); void bots.refetch() }}>刷新名单</button>
         </div>}
         <Conditions node={"all" in draft || "any" in draft ? draft : { all: [draft] }} group={group} people={people} update={setDraft} />
         {!err && <p className="break-words rounded-md bg-surface-muted p-3 text-xs leading-relaxed">{summary(draft, people)}</p>}

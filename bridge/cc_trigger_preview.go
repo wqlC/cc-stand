@@ -33,6 +33,13 @@ func (s *Server) handleCCGroupMembers(w http.ResponseWriter, r *http.Request) (a
 	w.Header().Set("Cache-Control", "no-store")
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
+	if r.URL.Query().Get("kind") == "bots" {
+		bots, err := adapter.GroupBots(ctx, sub.Source)
+		if err != nil {
+			return nil, httpError{status: 502, msg: "无法读取群机器人，请检查钉钉版本和群权限"}
+		}
+		return bots, nil
+	}
 	members, err := adapter.GroupMembers(ctx, sub.Source)
 	if err != nil {
 		return nil, httpError{status: 502, msg: "无法读取完整群成员，请检查钉钉登录状态和群权限后重试"}
