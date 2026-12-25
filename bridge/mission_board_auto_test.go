@@ -116,6 +116,32 @@ func TestMissionBoardAutomaticLifecycle(t *testing.T) {
 	if calls != 2 || len(read().Tasks[0].Inputs) != 2 || read().Auto.Decisions[2].Original != id {
 		t.Fatal("correction lost")
 	}
+	// Finish a worker attempt during a pending semantic classification.
+	edit(boardChange{Op: "worker", Skill: reviewKey})
+	edit(boardChange{Op: "run", TaskID: id})
+	put("during", "计划 71001 还是无曝光", "")
+	pending := &boardJob{}
+	req := boardChange{Binding: b.Binding, job: pending}
+	reserved, err := e.missionBoard(ctx, sub.ID, "cc", &req)
+	if err != nil || pending.payload == nil {
+		t.Fatal("missing concurrent reservation", err)
+	}
+	w := &taskWork{now: time.Now()}
+	sc := boardScope{sub.ID, "cc", b.Binding}
+	if err := e.taskStep(ctx, sc, w); err != nil || w.runID == "" {
+		t.Fatal("missing concurrent execution", err)
+	}
+	w.finish = true
+	w.result = taskResult{Status: "waiting", Summary: "initial"}
+	if err := e.taskStep(ctx, sc, w); err != nil {
+		t.Fatal(err)
+	}
+	pending.finish, pending.answer, req.Revision = true, attachAuto, reserved.Revision
+	updated, err := e.missionBoard(ctx, sub.ID, "cc", &req)
+	if err != nil || len(updated.Tasks[0].Inputs) != 3 || updated.Tasks[0].Run.Status != "queued" || updated.Tasks[0].Run.Summary != "initial" {
+		t.Fatal("worker completion lost the new supplement", err)
+	}
+	edit(boardChange{Op: "detach", TaskID: id, Input: boardInput{"iduring", "during"}})
 	put("e", "计划 71001 补充", "")
 	job := &boardJob{}
 	request := boardChange{Binding: b.Binding, job: job}

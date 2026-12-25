@@ -19,6 +19,8 @@ type missionBoard struct {
 	Revision int64            `json:"revision"`
 	Tasks    []boardTask      `json:"tasks"`
 	Auto     *boardAutomation `json:"auto,omitempty"`
+	Worker   *boardWorker     `json:"worker,omitempty"`
+	Skills   []boardSkill     `json:"skills,omitempty"` // owner projection only
 }
 
 type boardTask struct {
@@ -27,6 +29,7 @@ type boardTask struct {
 	State  string       `json:"state"`
 	Note   string       `json:"note"`
 	Inputs []boardInput `json:"inputs"`
+	Run    *taskRun     `json:"run,omitempty"`
 }
 
 type boardInput struct {
@@ -45,6 +48,9 @@ type boardChange struct {
 	Input    boardInput `json:"input"`
 	Mode     string     `json:"mode,omitempty"`
 	job      *boardJob
+	work     *taskWork
+	Skill    string `json:"skill,omitempty"`
+	Follow   bool   `json:"follow,omitempty"`
 }
 
 var errBoardConflict = errors.New("mission_board_conflict")
@@ -97,7 +103,19 @@ func (e *Engine) accessBoard(ctx context.Context, subID, ccID string, change *bo
 	if change == nil {
 		return board, nil
 	}
-	if change.Binding != binding || (change.job == nil || change.job.finish) && board.Revision != change.Revision {
+	if change.work != nil {
+		if change.Binding != binding || ctx.Err() != nil {
+			return nil, errBoardConflict
+		}
+		return e.workBoardLocked(ctx, tx, board, sub, b, change.work)
+	}
+	// A classifier can span an unrelated execution. Only worker writes can
+	// advance the board without invalidating the original reservation.
+	expected := board.Revision
+	if change.job != nil && change.job.finish && board.Worker != nil && board.Worker.LastEdit > 0 {
+		expected = board.Worker.LastEdit
+	}
+	if change.Binding != binding || (change.job == nil || change.job.finish) && expected != change.Revision {
 		return nil, errBoardConflict
 	}
 	if change.job != nil {
@@ -113,6 +131,12 @@ func (e *Engine) accessBoard(ctx context.Context, subID, ccID string, change *bo
 		changed, err := job.step(board, samples, profile, profileErr, time.Now())
 		if err != nil || !changed {
 			return board, err
+		}
+		return saveBoard(ctx, tx, subID, board)
+	}
+	if change.Op == "worker" {
+		if err := board.configureWorker(s.dataDir, rule, *change); err != nil {
+			return nil, err
 		}
 		return saveBoard(ctx, tx, subID, board)
 	}
@@ -158,6 +182,13 @@ func (e *Engine) accessBoard(ctx context.Context, subID, ccID string, change *bo
 }
 
 func saveBoard(ctx context.Context, tx *sql.Tx, subID string, board *missionBoard) (*missionBoard, error) {
+	if board.Worker != nil {
+		board.Worker.LastEdit = board.Revision + 1
+	}
+	return persistBoard(ctx, tx, subID, board)
+}
+
+func persistBoard(ctx context.Context, tx *sql.Tx, subID string, board *missionBoard) (*missionBoard, error) {
 	binding := board.Binding
 	board.Revision++
 	raw, err := json.Marshal(board)
@@ -227,6 +258,7 @@ func (b *missionBoard) apply(c boardChange) error {
 			return errBoardConflict
 		}
 		b.Tasks = append(b.Tasks, boardTask{ID: fmt.Sprintf("T%03d", b.Revision+1), Title: title, State: "open", Inputs: []boardInput{c.Input}})
+		b.enqueueTask(&b.Tasks[len(b.Tasks)-1])
 		return nil
 	}
 	for i := range b.Tasks {
@@ -243,25 +275,41 @@ func (b *missionBoard) apply(c boardChange) error {
 		return errBoardConflict
 	}
 	switch c.Op {
+	case "run":
+		if b.Worker == nil || b.Worker.Skill == "" || len(target.Inputs) == 0 || target.Run.busy() {
+			return errBoardConflict
+		}
+		b.enqueueTask(target)
+	case "cancel":
+		if !target.Run.busy() {
+			return errBoardConflict
+		}
+		target.Run.Status = "cancelled"
 	case "attach":
 		target.Inputs = append(target.Inputs, c.Input)
 		target.State = "open"
+		b.enqueueTask(target)
 	case "detach":
 		idx := slices.Index(target.Inputs, c.Input)
 		if idx < 0 {
 			return errBoardConflict
 		}
 		target.Inputs = slices.Delete(target.Inputs, idx, idx+1)
+		target.Run = nil
 	case "note":
 		if utf8.RuneCountInString(c.Note) > 1000 {
 			return errBoardConflict
 		}
 		target.Note = strings.TrimSpace(c.Note)
+		target.Run = nil
 	case "state":
 		if !slices.Contains([]string{"open", "waiting", "done", "stopped"}, c.State) || target.State == c.State {
 			return errBoardConflict
 		}
 		target.State = c.State
+		if target.Run.busy() {
+			target.Run.Status = "cancelled"
+		}
 	default:
 		return errBoardConflict
 	}

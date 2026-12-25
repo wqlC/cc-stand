@@ -299,6 +299,9 @@ type InboxItem struct {
 // request_id 与请求正文摘要。摘要取自调用方原始正文，而不是平台包装后的
 // 出站文本，因此「同键同正文」的判断不受投递期改写（水印、@ 前缀）影响。
 type ProgramNotificationInfo struct {
+	// BoardBinding pins an owner-requested task draft to its original CC and endpoint.
+	BoardBinding string `json:"board_binding,omitempty"`
+
 	Source    string `json:"source"`
 	RequestID string `json:"request_id"`
 	BodyHash  string `json:"body_hash"`

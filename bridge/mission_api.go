@@ -61,10 +61,14 @@ func (s *Server) handleMissionRecords(w http.ResponseWriter, r *http.Request) (a
 				return nil, methodNotAllowed()
 			}
 			query := r.URL.Query()
+			if change != nil && change.Op == "report" {
+				return s.engine.boardReport(r.Context(), query.Get("subscription_id"), query.Get("cc_id"), *change)
+			}
 			board, err := s.engine.missionBoard(r.Context(), query.Get("subscription_id"), query.Get("cc_id"), change)
 			if err != nil {
 				return nil, missionAPIError(err)
 			}
+			s.engine.projectBoardSkills(board, query.Get("cc_id"))
 			return board, nil
 		}
 		if r.Method == http.MethodGet {

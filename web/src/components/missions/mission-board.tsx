@@ -6,7 +6,13 @@ import { useAppStore } from "@/stores/app-store"
 interface Input { item_id: string; message_id: string }
 interface Row { item_id?: string; message_id: string; group?: string; at_ms?: number }
 const states = { open: "进行中", waiting: "等待补充", done: "已完成", stopped: "已停止" }
-interface Task { id: string; state: keyof typeof states; title: string; note: string; inputs: Input[] }
+const runStates = {
+  queued: "排队中", running: "执行中", scheduled: "等待复查", waiting: "等待补充", done: "已有结果",
+  cancelled: "已取消", interrupted: "已中断，请核对后再运行", failed: "执行失败，请核对程序或模型",
+  blocked: "已阻止，请检查 Skill 版本、任务材料和权限",
+}
+interface Run { status: keyof typeof runStates; attempt: number; due_ms?: number; summary?: string; reply?: string; skill: string }
+interface Task { id: string; state: keyof typeof states; title: string; note: string; inputs: Input[]; run?: Run }
 const modes = { off: "关闭", quote: "仅可信引用", semantic: "引用优先 + AI 语义" }
 type Mode = keyof typeof modes
 interface Decision { input: Input; task?: string; original?: string; reason: string; called_ms?: number }
@@ -14,9 +20,13 @@ interface Board {
   revision: number
   binding: string
   tasks: Task[]
+  worker?: { skill: string; follow: boolean; calls?: number[] }
+  skills?: { key: string; name: string }[]
   auto?: { mode: Mode; decisions?: Decision[]; since_ms: number }
 }
 type Change =
+  | { op: "worker"; skill: string; follow: boolean }
+  | { op: "run" | "cancel"; task_id: string }
   | { op: "automation"; mode: Mode }
   | { op: "create"; title: string; input: Input }
   | { op: "attach" | "detach"; task_id: string; input: Input }
@@ -101,6 +111,63 @@ function Automation({ board, save, select }: { board: Board; save: (body: Change
   )
 }
 
+function WorkerSettings({ board, save }: { board: Board; save: (body: Change) => void }) {
+  const current = board.worker?.skill ?? ""
+  const [skill, setSkill] = useState(current)
+  const [follow, setFollow] = useState(board.worker?.follow ?? false)
+  const missing = !!skill && !board.skills?.some(s => s.key === skill)
+  return <section className="space-y-1 border-b border-border pb-2">
+    <strong>自动执行 Skill · {board.skills?.find(s => s.key === current)?.name ?? (current ? "版本不可用" : "关闭")}</strong>
+    <select className={field} aria-label="自动执行 Skill" value={skill} onChange={e => { setSkill(e.target.value); setFollow(false) }}>
+      <option value="">关闭</option>
+      {missing && <option disabled value={skill}>请重新选择版本</option>}
+      {board.skills?.map(s => <option key={s.key} value={s.key}>{s.name}</option>)}
+    </select>
+    {skill && <>
+      <p>新建或补充任务会自动运行，包含标题、进展、关联消息和上次摘要。每小时最多执行 12 次，超额等待。原助手仍照常工作。</p>
+      <p className="text-amber-700 dark:text-amber-300">{skill === "review-v1"
+        ? "交给代理模型只读研判，可能产生费用。"
+        : "本机程序拥有当前账号权限，仅启用已审查的只读程序。"}</p>
+      <label className="block"><input type="checkbox" checked={follow} onChange={e => setFollow(e.target.checked)} /> 允许 Skill 请求每隔 15 分钟复查，最多两次</label>
+    </>}
+    {(skill !== current || follow !== !!board.worker?.follow) && <>
+      {current && <p>保存将取消未完成的执行和复查。</p>}
+      <button type="button" disabled={missing} className={action} onClick={() => save({ op: "worker", skill, follow })}>
+        {skill ? "确认自动执行" : "关闭自动执行"}
+      </button>
+    </>}
+  </section>
+}
+
+function TaskResult({ task, board, save, path }: { task: Task; board: Board; save: (body: Change) => void; path: string }) {
+  const run = task.run
+  const focus = useAppStore(s => s.setFocusedInboxId)
+  const report = useMutation({
+    mutationFn: () => api.post<{ item_id: string }>(path, {
+      op: "report", binding: board.binding, revision: board.revision, task_id: task.id,
+    }),
+    retry: false, gcTime: 0,
+    onSuccess: data => focus(data.item_id),
+  })
+  const busy = run && ["running", "scheduled", "queued"].includes(run.status)
+  if (!run && !board.worker?.skill) return null
+  return <section className="my-2 space-y-1 rounded border border-border p-2">
+    {run && <>
+      <strong>{run.skill === "review-v1" ? "只读研判" : run.skill.split("@")[0]} · {runStates[run.status]}</strong>
+      {run.status === "scheduled" && run.due_ms && <p>下次复查 {new Date(run.due_ms).toLocaleString()}</p>}
+      {run.summary && <p className="whitespace-pre-wrap break-all">个人摘要（仅自己可见） · {run.summary}</p>}
+      {run.reply && ["done", "waiting"].includes(run.status) && task.state !== "stopped" && <>
+        <p className="whitespace-pre-wrap break-all">候选群回复 · {run.reply}</p>
+        {report.data ? <button type="button" className={action} onClick={() => focus(report.data.item_id)}>查看审批记录</button>
+          : <button type="button" className={action} disabled={report.isPending} onClick={() => report.mutate()}>提交原群审批</button>}
+        {report.isError && <p role="alert">请核对审批记录、原群扩展发送授权与任务版本。</p>}
+      </>}
+    </>}
+    {active(task) && board.worker?.skill && <button type="button" className={action + " block"} disabled={!busy && !task.inputs.length}
+      onClick={() => save({ op: busy ? "cancel" : "run", task_id: task.id })}>{busy ? "取消执行" : "立即排队"}</button>}
+  </section>
+}
+
 function BoardEditor({ board, rows, save, path }: { board: Board; rows: Row[]; save: (body: Change) => void; path: string }) {
   const focus = useAppStore(s => s.setFocusedInboxId)
   const [message, setMessage] = useState("")
@@ -119,6 +186,7 @@ function BoardEditor({ board, rows, save, path }: { board: Board; rows: Row[]; s
         setTarget("")
         setTitle("")
       }} />
+      <WorkerSettings board={board} save={save} />
       {missing && !selected && <p>消息已离开当前观察窗口，无法重新归单。</p>}
       {available.length ? <>
         <select className={field} aria-label="待归单消息" value={selected?.message_id ?? ""} onChange={e => setMessage(e.target.value)}>
@@ -140,7 +208,8 @@ function BoardEditor({ board, rows, save, path }: { board: Board; rows: Row[]; s
       <div className="max-h-80 space-y-2 overflow-auto">
         {board.tasks.slice().reverse().map(t => (
           <details key={t.id} className="border-t border-border pt-1">
-            <summary className="cursor-pointer break-all">{t.id} · {t.title} · {states[t.state]} · {t.inputs.length} 条</summary>
+            <summary className="cursor-pointer break-all">{t.id} · {t.title} · {states[t.state]} · {t.inputs.length} 条{t.run && " · " + runStates[t.run.status]}</summary>
+            <TaskResult task={t} board={board} save={save} path={path} />
             {t.inputs.map(i => <div className="flex gap-2" key={i.message_id}>
               <button type="button" className={action + " truncate"} onClick={() => focus(i.item_id)}>{i.message_id}</button>
               {active(t) && <button type="button" className="shrink-0" onClick={() => save({ op: "detach", task_id: t.id, input: i })}>移出任务</button>}

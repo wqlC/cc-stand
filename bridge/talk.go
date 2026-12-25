@@ -712,6 +712,13 @@ func (e *Engine) actionPlanOwnerLocked(item *InboxItem) (dingconfig.Subscription
 		return e.talkActionOwnerLocked(t)
 	}
 	sub, ok := e.subscriptionForItemLocked(item)
+	if ok && item.ProgramNotification != nil && item.ProgramNotification.BoardBinding != "" {
+		if !sub.IsEnabled() || !sub.AllowExtendedSend || item.CCVersion == "" ||
+			item.ProgramNotification.BoardBinding != missionDigest("board-v1", sub.ID, missionEndpointRef(sub), sub.Source.ConversationID, item.CCVersion) {
+			return sub, false
+		}
+		sub.SendPolicy = dingconfig.SendPolicyApproval
+	}
 	if ok && e.talkOwnsSource(sub) {
 		return sub, false
 	}

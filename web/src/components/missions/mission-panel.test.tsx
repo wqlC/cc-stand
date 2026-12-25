@@ -68,6 +68,34 @@ describe("Mission conversation context", () => {
       { op: "automation", mode: "off", binding: "b1", revision: 2 })
   })
 
+  it("opts into a pinned program and requests approval by task key only", async () => {
+    const path = "/api/missions/assist?subscription_id=b&cc_id=cc-1"
+    const board = { binding: "v1", revision: 2, tasks: [], skills: [{ key: "local@123", name: "local" }] }
+    vi.mocked(api.get).mockResolvedValue(board)
+    const worker = { skill: "local@123", follow: true }
+    const run = { status: "done", summary: "合成私密数据", reply: "公开回复", skill: worker.skill }
+    const task = { id: "T004", state: "open", title: "任务", inputs: [], note: "", run }
+    const post = vi.spyOn(api, "post")
+      .mockResolvedValueOnce({ ...board, revision: 3, tasks: [task], worker })
+      .mockResolvedValueOnce({ item_id: "draft" })
+    renderWithQuery(<MissionBoard subscriptionId="b" ccId="cc-1" rows={[]} />)
+    fireEvent.click(screen.getByText("个人任务 · 归单设置"))
+    const select = await screen.findByLabelText("自动执行 Skill")
+    expect(select).toHaveValue("")
+    fireEvent.change(select, { target: { value: worker.skill } })
+    fireEvent.click(screen.getByLabelText(/允许 Skill 请求/))
+    expect(post).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText("确认自动执行"))
+    fireEvent.click(await screen.findByText(/T004.*已有结果/))
+    expect(post).toHaveBeenCalledWith(path, { op: "worker", ...worker, binding: "v1", revision: 2 })
+    expect(screen.getByText(/合成私密数据/)).toBeVisible()
+    expect(screen.getByText(/公开回复/)).toBeVisible()
+    fireEvent.click(screen.getByText("提交原群审批"))
+    await screen.findByText("查看审批记录")
+    expect(post).toHaveBeenLastCalledWith(path, { op: "report", task_id: "T004", binding: "v1", revision: 3 })
+    expect(post).toHaveBeenCalledTimes(2)
+  })
+
   it("only submits the task key on confirmation and keeps the model result unsaved", async () => {
     const task = { id: "T003", title: "曝光", state: "open", inputs: [{ item_id: "i", message_id: "a" }], note: "旧进展" }
     vi.mocked(api.get).mockResolvedValue({ binding: "v1", revision: 3, tasks: [task] })

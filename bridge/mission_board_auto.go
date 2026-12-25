@@ -56,6 +56,10 @@ type boardScope struct{ sub, cc, binding string }
 
 // Read keys only. Stale rows are never authority for model access.
 func (s *Store) autoScopes(ctx context.Context) ([]boardScope, error) {
+	return s.boardScopes(ctx, false)
+}
+
+func (s *Store) boardScopes(ctx context.Context, worker bool) ([]boardScope, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.db == nil {
@@ -65,8 +69,13 @@ func (s *Store) autoScopes(ctx context.Context) ([]boardScope, error) {
 	if err := s.db.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='mission_boards')").Scan(&exists); err != nil || !exists {
 		return nil, err
 	}
-	rows, err := s.db.db.QueryContext(ctx, `SELECT sub_id,json_extract(CAST(data AS TEXT),'$.auto.cc_id'),binding FROM mission_boards
- WHERE json_extract(CAST(data AS TEXT),'$.auto.mode') IN ('quote','semantic') ORDER BY sub_id,binding`)
+	query := `SELECT sub_id,json_extract(CAST(data AS TEXT),'$.auto.cc_id'),binding FROM mission_boards
+ WHERE json_extract(CAST(data AS TEXT),'$.auto.mode') IN ('quote','semantic') ORDER BY sub_id,binding`
+	if worker {
+		query = `SELECT sub_id,json_extract(CAST(data AS TEXT),'$.worker.cc_id'),binding FROM mission_boards
+ WHERE json_extract(CAST(data AS TEXT),'$.worker.skill') <> '' ORDER BY sub_id,binding`
+	}
+	rows, err := s.db.db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}
