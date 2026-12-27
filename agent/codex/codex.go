@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -557,6 +558,25 @@ func (a *Agent) StartToollessSessionWithSchema(ctx context.Context, schema strin
 	cs.outputOnly = true
 	cs.outputSchemaPath = schemaPath
 	cs.cleanupDir = workDir
+	return cs, nil
+}
+
+func (a *Agent) StartSkillSession(ctx context.Context, schema, endpoint, token string) (agentruntime.AgentSession, error) {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.User != nil || u.Path != "/mcp" || token == "" {
+		return nil, errors.New("codex: missing task endpoint")
+	}
+	session, err := a.StartToollessSessionWithSchema(ctx, schema)
+	if err != nil {
+		return nil, err
+	}
+	cs := session.(*codexSession)
+	if len(cs.cliExtraArgs) > 0 {
+		_ = cs.Close()
+		return nil, errors.New("codex: task sessions require a plain CLI path")
+	}
+	cs.taskEndpoint = endpoint
+	cs.extraEnv = append(cs.extraEnv, "CC_STAND_TASK_KEY="+token)
 	return cs, nil
 }
 

@@ -161,7 +161,12 @@ func (e *Engine) workBoardLocked(ctx context.Context, tx *sql.Tx, b *missionBoar
 		}
 		instructions = strings.Join(append(rules, e.cfg.GlobalExecutionRules, sub.ExecutionRules, cc.rule.Prompt, sk.manual), "\n")
 	}
-	if sk.Key == reviewKey || sk.manual != "" {
+	if sk.direct != nil {
+		a.profile, err = agentConfigFrom(e.cfg, deriveCCSub(sub, cc), "execution", e.agents())
+		if a.profile.Type != "codex" {
+			err = errBoardConflict
+		}
+	} else if sk.Key == reviewKey || sk.manual != "" {
 		a.profile, err = agentConfigFrom(e.cfg, deriveCCSub(sub, cc), "proxy", e.agents())
 	}
 	if err != nil || a.collect(b, samples) != nil {
@@ -273,7 +278,11 @@ func (e *Engine) startTaskWorkers(parent context.Context) func() {
 }
 
 func (e *Engine) runTaskWork(parent context.Context, sc boardScope, w *taskWork) {
-	ctx, cancel := context.WithTimeout(parent, 90*time.Second)
+	timeout := 90 * time.Second
+	if w.skill.direct != nil {
+		timeout = 4 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	// Editing the task or disabling the binding revokes a running attempt.
 	valid := func() bool {

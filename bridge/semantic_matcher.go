@@ -188,6 +188,10 @@ func (m agentMatcher) Match(ctx context.Context, event MatchEvent, conditions []
 
 // runToolless always starts an isolated session. No fallback to normal tools.
 func (e *Engine) runToolless(ctx context.Context, profile dingconfig.AgentConfig, instructions, schema string, payload []byte) (string, error) {
+	return e.runStructured(ctx, profile, instructions, schema, payload, "", "")
+}
+
+func (e *Engine) runStructured(ctx context.Context, profile dingconfig.AgentConfig, instructions, schema string, payload []byte, endpoint, token string) (string, error) {
 	dir, err := os.MkdirTemp("", "cc-stand-match-")
 	if err != nil {
 		return "", err
@@ -202,13 +206,21 @@ func (e *Engine) runToolless(ctx context.Context, profile dingconfig.AgentConfig
 	}
 	defer func() { _ = agent.Stop() }()
 	var session agentruntime.AgentSession
-	switch a := agent.(type) {
-	case agentruntime.StructuredToollessSessionStarter:
-		session, err = a.StartToollessSessionWithSchema(ctx, schema)
-	case agentruntime.ToollessSessionStarter:
-		session, err = a.StartToollessSession(ctx)
-	default:
-		return "", &matchFailure{kind: "unavailable"}
+	if endpoint != "" {
+		a, ok := agent.(agentruntime.SkillSessionStarter)
+		if !ok {
+			return "", &matchFailure{kind: "unavailable"}
+		}
+		session, err = a.StartSkillSession(ctx, schema, endpoint, token)
+	} else {
+		switch a := agent.(type) {
+		case agentruntime.StructuredToollessSessionStarter:
+			session, err = a.StartToollessSessionWithSchema(ctx, schema)
+		case agentruntime.ToollessSessionStarter:
+			session, err = a.StartToollessSession(ctx)
+		default:
+			return "", &matchFailure{kind: "unavailable"}
+		}
 	}
 	if err != nil {
 		return "", err
@@ -236,7 +248,11 @@ func (e *Engine) runToolless(ctx context.Context, profile dingconfig.AgentConfig
 			switch ev.Type {
 			case agentruntime.EventError:
 				return "", &matchFailure{kind: "error"}
-			case agentruntime.EventToolUse, agentruntime.EventToolResult, agentruntime.EventPermissionRequest:
+			case agentruntime.EventToolUse, agentruntime.EventToolResult:
+				if endpoint == "" || ev.ToolName != "MCP" {
+					return "", errMatchRejected
+				}
+			case agentruntime.EventPermissionRequest:
 				return "", errMatchRejected
 			case agentruntime.EventText:
 				if out.Len()+len(ev.Content) > maxMatchOutput {

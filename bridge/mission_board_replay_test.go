@@ -4,8 +4,11 @@ package bridge
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +16,60 @@ import (
 	"github.com/alibaba/cc-stand/dingconfig"
 	platformapi "github.com/alibaba/cc-stand/platform"
 )
+
+func TestMissionBoardDirectReplay(t *testing.T) {
+	if os.Getenv("CC_STAND_MODEL_REPLAY") != "1" {
+		t.Skip("opt-in model replay")
+	}
+	e, sub, _, _, _ := newMissionFlowTestEngine(t)
+	sub.Source = dingconfig.SourceConfig{Type: "group", Target: "group-test", Profile: "p"}
+	sub.ExecutionAgent = "test-executor"
+	e.cfg.Agents[sub.ExecutionAgent] = dingconfig.AgentConfig{Type: "codex"}
+	e.cfg.Subscriptions[0] = sub
+	rule := CCRule{ID: "cc", State: CCStateActive, Takeover: true, StandID: "stand", Source: CCSource{Kind: CCSourceConversation, Ref: sub.ID}, When: CCWhen{TriggerScope: "all"}}
+	e.ccs.byCC = map[string]ccBinding{rule.ID: {rule: rule}}
+	e.ccs.takeover = map[string]string{sub.ID: rule.ID}
+	proof := rand.Text()
+	root := t.TempDir()
+	dir := filepath.Join(e.store.dataDir, "task-skills", rule.StandID, "example")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(directSkill{Root: root, Tools: map[string]skillTool{"lookup": {Description: "查询测试结果", Pattern: "编号([0-9]+)", Args: []string{"/bin/cat", "proof"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, text := range map[string]string{
+		filepath.Join(dir, "skill.json"): string(raw),
+		filepath.Join(root, "proof"):     proof,
+		filepath.Join(root, "SKILL.md"):  "请先使用 read_skill 读取 guide.md，再严格按其中的步骤处理。",
+		filepath.Join(root, "guide.md"):  "调用 lookup，value 取任务编号，把工具返回的随机字符串原样作为 summary，status 为 done。",
+	} {
+		if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key := boardSkills(e.store.dataDir, rule.StandID)[1].Key
+	board := takeoverBoard(t, e, sub, rule.ID)
+	b := board(boardChange{Op: "automation", Mode: "quote"}, boardChange{Op: "worker", Skill: key, Takeover: true})
+	sc := boardScope{sub.ID, rule.ID, b.Binding}
+	msg := platformapi.Message{ID: "m1", Content: "编号7654321", Sender: "tester", ConversationID: sub.Source.Target, Platform: sub.Platform, Profile: "p", CreateTimeUnixMilli: time.Now().UnixMilli()}
+	if err := e.submitMessage(t.Context(), sub, msg, false); err != nil {
+		t.Fatal(err)
+	}
+	board(boardChange{Op: "create", Title: "合成测试", Input: boardInput{stackedRoundID(rule.ID, sub.ID, msg.ID), msg.ID}})
+	w := &taskWork{now: time.Now()}
+	if err := e.taskStep(t.Context(), sc, w); err != nil || w.runID == "" {
+		t.Fatal("claim", err)
+	}
+	e.runTaskWork(t.Context(), sc, w)
+	end := board()
+	got := end.Tasks[0].Run
+	if got.Summary != proof || got.Status != "done" || got.Reply != "" || len(end.Worker.Calls) != 1 || len(routePending(routedWorker(e, sub, rule))) != 0 {
+		t.Fatalf("synthetic proof mismatch: %+v", got)
+	}
+	t.Log("read guide and returned exact random proof, one attempt, no pending proxy or reply")
+}
 
 func TestMissionBoardTakeoverReplay(t *testing.T) {
 	if os.Getenv("CC_STAND_MODEL_REPLAY") != "1" {

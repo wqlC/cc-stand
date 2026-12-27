@@ -290,6 +290,34 @@ func TestCompletedToollessSessionDrainsBeforeCancel(t *testing.T) {
 	}
 }
 
+func TestDirectSkillSession(t *testing.T) {
+	a := &Agent{}
+	if _, err := a.StartSkillSession(t.Context(), "{}", "http://127.0.0.1:1@example.org:123/mcp", "token"); err == nil {
+		t.Fatal("non-local endpoint")
+	}
+	s, err := a.StartSkillSession(t.Context(), "{}", "http://127.0.0.1:1234/mcp", "synthetic-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	cs := s.(*codexSession)
+	cs.mode = "yolo"
+	args := strings.Join(cs.buildExecArgs("test", nil), " ")
+	for _, want := range []string{"--disable shell_tool", "--disable unified_exec", "--ignore-user-config", "--sandbox read-only", "mcp_servers.task.required=true"} {
+		if !strings.Contains(args, want) {
+			t.Fatal(want)
+		}
+	}
+	if strings.Contains(args, "synthetic-token") || strings.Contains(args, "--dangerously") || getenvFromList(cs.extraEnv, "CC_STAND_TASK_KEY") != "synthetic-token" {
+		t.Fatal("unsafe invocation")
+	}
+	cs.pendingMsgs = []string{"progress", "final"}
+	cs.flushPendingAsText()
+	if ev := <-cs.Events(); ev.Content != "final" {
+		t.Fatal("progress mixed with result")
+	}
+}
+
 func TestStartToollessSessionUsesIsolatedTemporaryWorkspace(t *testing.T) {
 	configuredWorkDir := t.TempDir()
 	binDir := t.TempDir()

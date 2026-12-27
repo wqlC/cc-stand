@@ -22,6 +22,7 @@ type boardSkill struct {
 	Name    string `json:"name"`
 	program []byte
 	manual  string
+	direct  *directSkill
 }
 
 const reviewKey = "review-v1"
@@ -58,6 +59,12 @@ func boardSkills(dir, stand string) []boardSkill {
 		}
 		folder, err := entry.Info()
 		if err != nil || folder.Mode().Perm()&0022 != 0 {
+			continue
+		}
+		if _, err := root.Lstat(filepath.Join(name, "skill.json")); !errors.Is(err, os.ErrNotExist) {
+			if sk, ok := loadDirectSkill(root, stand, name); ok {
+				out = append(out, sk)
+			}
 			continue
 		}
 		path := filepath.Join(name, "run")
@@ -133,10 +140,16 @@ func parseTaskResult(raw string) (taskResult, error) {
 	return result, nil
 }
 
-type taskOutput struct{ buf bytes.Buffer }
+type taskOutput struct {
+	buf   bytes.Buffer
+	limit int
+}
 
 func (w *taskOutput) Write(p []byte) (int, error) {
-	if len(p)+w.buf.Len() > 16384 {
+	if w.limit == 0 {
+		w.limit = 16384
+	}
+	if len(p)+w.buf.Len() > w.limit {
 		return 0, errors.New("skill output too large")
 	}
 	return w.buf.Write(p)
@@ -209,7 +222,9 @@ func (e *Engine) executeWork(ctx context.Context, w *taskWork) (taskResult, erro
 		return taskResult{}, err
 	}
 	var raw string
-	if w.skill.Key == reviewKey {
+	if w.skill.direct != nil {
+		return e.executeDirectSkill(ctx, w, data)
+	} else if w.skill.Key == reviewKey {
 		raw, err = e.runToolless(ctx, w.analysis.profile, workerInstructions, workerSchema, data)
 	} else {
 		if w.skill.manual != "" {

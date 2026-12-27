@@ -83,6 +83,11 @@ type ToollessSessionStarter interface {
 	StartToollessSession(ctx context.Context) (AgentSession, error)
 }
 
+// SkillSessionStarter exposes only the task's short-lived local MCP tools.
+type SkillSessionStarter interface {
+	StartSkillSession(ctx context.Context, schema, endpoint, token string) (AgentSession, error)
+}
+
 // StructuredToollessSessionStarter is the output-only variant for callers
 // whose protocol has its own JSON schema. The adapter, not a prompt, must bind
 // the schema to the model process. Existing ToollessSessionStarter callers keep

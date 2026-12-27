@@ -47,6 +47,7 @@ type codexSession struct {
 	turnGate              chan struct{}
 	turnCompleted         atomic.Bool
 	outputOnly            bool
+	taskEndpoint          string
 	outputSchemaPath      string
 	cleanupDir            string
 	cleanupOnce           sync.Once
@@ -221,6 +222,9 @@ func (cs *codexSession) sendInternal(prompt string, images []agentruntime.ImageA
 		cs.lastFiles = files
 		cs.lastMu.Unlock()
 		cs.resumeRemaining.Store(1)
+		if cs.taskEndpoint != "" {
+			cs.resumeRemaining.Store(0)
+		}
 	}
 	if len(files) > 0 {
 		filePaths := agentruntime.SaveFilesToDisk(cs.workDir, files)
@@ -378,7 +382,12 @@ func (cs *codexSession) buildExecArgs(prompt string, imagePaths []string) []stri
 		args = append(args, "--json", "-")
 	} else {
 		if cs.outputOnly {
-			args = appendCodexOutputOnlyArgs(args, cs.outputSchemaPath)
+			args = appendCodexOutputOnlyArgs(args, cs.outputSchemaPath, cs.taskEndpoint != "")
+			if cs.taskEndpoint != "" {
+				args = append(args, "-c", fmt.Sprintf("mcp_servers.task.url=%q", cs.taskEndpoint),
+					"-c", `mcp_servers.task.bearer_token_env_var="CC_STAND_TASK_KEY"`,
+					"-c", "mcp_servers.task.required=true")
+			}
 		}
 		for _, imagePath := range imagePaths {
 			args = append(args, "--image", imagePath)
@@ -413,7 +422,7 @@ var codexOutputOnlyDisabledFeatures = []string{
 	"workspace_dependencies",
 }
 
-func appendCodexOutputOnlyArgs(args []string, schemaPath string) []string {
+func appendCodexOutputOnlyArgs(args []string, schemaPath string, task bool) []string {
 	args = append(args,
 		"--ephemeral",
 		"--sandbox", "read-only",
@@ -424,6 +433,9 @@ func appendCodexOutputOnlyArgs(args []string, schemaPath string) []string {
 		"--output-schema", schemaPath,
 	)
 	for _, feature := range codexOutputOnlyDisabledFeatures {
+		if task && (feature == "code_mode_host" || feature == "code_mode") {
+			continue
+		}
 		args = append(args, "--disable", feature)
 	}
 	return args
@@ -476,11 +488,15 @@ func (cs *codexSession) readLoop(cmd *exec.Cmd, stdout io.ReadCloser, stderrBuf 
 			return nil
 		}
 
-		slog.Debug("codexSession: raw", "line", truncate(lineText, 500))
+		if cs.taskEndpoint == "" {
+			slog.Debug("codexSession: raw", "line", truncate(lineText, 500))
+		}
 
 		var raw map[string]any
 		if err := json.Unmarshal(line, &raw); err != nil {
-			slog.Debug("codexSession: non-JSON line", "line", lineText)
+			if cs.taskEndpoint == "" {
+				slog.Debug("codexSession: non-JSON line", "line", lineText)
+			}
 			return nil
 		}
 
@@ -677,6 +693,9 @@ func (cs *codexSession) flushPendingAsThinking() {
 
 // flushPendingAsText emits all buffered agent_messages as EventText (final response).
 func (cs *codexSession) flushPendingAsText() {
+	if cs.taskEndpoint != "" && len(cs.pendingMsgs) > 1 {
+		cs.pendingMsgs = cs.pendingMsgs[len(cs.pendingMsgs)-1:]
+	}
 	if cs.ctx.Err() != nil {
 		return
 	}
@@ -831,6 +850,9 @@ func (cs *codexSession) handleItemCompleted(raw map[string]any) {
 		}
 
 	default:
+		if cs.taskEndpoint != "" && itemType == "mcp_tool_call" {
+			itemType = "mcp_tool"
+		}
 		if toolName, known := codexToolNames[itemType]; known {
 			input := codexExtractToolInput(item)
 			use := agentruntime.Event{Type: agentruntime.EventToolUse, ToolName: toolName, ToolCallID: toolCallID, ToolInput: input}

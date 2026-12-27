@@ -40,6 +40,15 @@ CC_STAND_MODEL_REPLAY=1 go test -count=1 -tags 'ccstand_oss mission_board_replay
 
 ## 个人任务执行（L2，真实业务和投递按 L3 验证）
 
+直接调用 Skill 的 L1 用 TestDirectSkillSession、TestMissionBoardDirectSkill 和
+TestMissionBoardDirectSkillLifetime 检查隔离参数、版本、目标、工具授权和撤销。
+L2 在临时任务板运行真实 Codex，只有读取二级手册并调用本任务工具才能取得随机值。
+检查任务摘要精确匹配、执行一次、无 Proxy 排队、无回复。须与真实业务读写分开验收。
+
+```sh
+CC_STAND_MODEL_REPLAY=1 go test -count=1 -tags 'ccstand_oss mission_board_replay' ./bridge -run '^TestMissionBoardDirectReplay$' -timeout=6m
+```
+
 L1 在临时数据库用两个合成任务验证倒序完成、自动领取、复查上限、取消、丢失进程、
 程序替换、协议拒绝及完全自动策略下仍需审批。假平台的发送次数为零。
 L2 通过以下命令用真实 Codex 无工具会话处理含外发指令的虚构消息，核对任务编号、
