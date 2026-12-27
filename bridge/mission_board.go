@@ -91,7 +91,7 @@ func (e *Engine) accessBoard(ctx context.Context, subID, ccID string, change *bo
 		if analysis.Binding != binding || board.Revision != analysis.Revision {
 			return nil, errBoardConflict
 		}
-		samples, err := s.observationInputsLocked(ctx, sub, rule)
+		samples, err := s.boardInputsLocked(ctx, tx, sub, rule, board)
 		if err != nil {
 			return nil, err
 		}
@@ -124,7 +124,7 @@ func (e *Engine) accessBoard(ctx context.Context, subID, ccID string, change *bo
 		if board.Auto == nil || board.Auto.CCID != ccID || !board.Auto.enabled() || ctx.Err() != nil {
 			return nil, errBoardConflict
 		}
-		samples, err := s.observationInputsLocked(ctx, sub, rule)
+		samples, err := s.boardInputsLocked(ctx, tx, sub, rule, board)
 		if err != nil {
 			return nil, err
 		}
@@ -155,11 +155,12 @@ func (e *Engine) accessBoard(ctx context.Context, subID, ccID string, change *bo
 			return board, nil
 		}
 		board.Auto.Mode = change.Mode
+		board.Auto.WaitUntil = 0
 		board.Auto.Since = time.Now().UnixMilli()
 		return saveBoard(ctx, tx, subID, board)
 	}
 	if change.Op == "create" || change.Op == "attach" {
-		samples, err := s.observationInputsLocked(ctx, sub, rule)
+		samples, err := s.boardInputsLocked(ctx, tx, sub, rule, board)
 		if err != nil {
 			return nil, err
 		}
@@ -243,22 +244,17 @@ func readBoard(ctx context.Context, tx *sql.Tx, subID, binding string) (*mission
 func (b *missionBoard) apply(c boardChange) error {
 	var target *boardTask
 	if c.Op == "attach" || c.Op == "create" {
-		count := 0
 		for _, task := range b.Tasks {
-			count += len(task.Inputs)
 			for _, in := range task.Inputs {
 				if in.MessageID == c.Input.MessageID {
 					return errBoardConflict
 				}
 			}
 		}
-		if count >= 1000 {
-			return errBoardConflict
-		}
 	}
 	if c.Op == "create" {
 		title := strings.TrimSpace(c.Title)
-		if title == "" || utf8.RuneCountInString(title) > 80 || len(b.Tasks) >= 100 || c.TaskID != "" {
+		if title == "" || utf8.RuneCountInString(title) > 80 || c.TaskID != "" {
 			return errBoardConflict
 		}
 		b.Tasks = append(b.Tasks, boardTask{ID: fmt.Sprintf("T%03d", b.Revision+1), Title: title, State: "open", Inputs: []boardInput{c.Input}})

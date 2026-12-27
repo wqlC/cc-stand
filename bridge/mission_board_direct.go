@@ -20,9 +20,10 @@ import (
 // The owner grants fixed argv vectors. The model can select a tool and an
 // observed identifier, never an executable, flag, path or free-form stdin.
 type directSkill struct {
-	Root  string
-	Tools map[string]skillTool
-	files map[string][]byte
+	Root     string
+	Tools    map[string]skillTool
+	files    map[string][]byte
+	manifest [32]byte
 }
 type skillTool struct {
 	Description        string
@@ -40,6 +41,7 @@ func loadDirectSkill(root *os.Root, stand, name string) (boardSkill, bool) {
 	}
 	raw, err := root.ReadFile(path)
 	s := &directSkill{files: make(map[string][]byte)}
+	s.manifest = sha256.Sum256(raw)
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err != nil || !json.Valid(raw) || decoder.Decode(s) != nil || !filepath.IsAbs(s.Root) || len(s.Tools) > 24 {
@@ -89,6 +91,28 @@ func loadDirectSkill(root *os.Root, stand, name string) (boardSkill, bool) {
 	}
 	key := name + "@" + missionDigest("direct-v1", stand, name, string(raw), string(h.Sum(nil)))
 	return boardSkill{Key: key, Name: "直接调用 · " + name, manual: manual, direct: s}, true
+}
+
+// The running command sees only the immutable copy taken at claim time.
+// Revocation checks need the grant, not another walk of the source tree.
+func (sk boardSkill) authorized(dir, stand string) bool {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	path := filepath.Join("task-skills", stand, strings.SplitN(sk.Key, "@", 2)[0], "skill.json")
+	for part := path; part != "."; part = filepath.Dir(part) {
+		info, err := root.Lstat(part)
+		if err != nil || info.Mode().Perm()&0022 != 0 || info.Mode()&os.ModeSymlink != 0 {
+			return false
+		}
+		if part == path && (!info.Mode().IsRegular() || info.Size() > 32<<10) {
+			return false
+		}
+	}
+	raw, err := root.ReadFile(path)
+	return err == nil && sha256.Sum256(raw) == sk.direct.manifest
 }
 
 type skillRun struct {

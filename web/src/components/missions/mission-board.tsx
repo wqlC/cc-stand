@@ -17,14 +17,14 @@ interface Run { status: keyof typeof runStates; attempt: number; due_ms?: number
 interface Task { id: string; state: keyof typeof states; title: string; note: string; inputs: Input[]; run?: Run }
 const modes = { off: "手动整理", quote: "只按引用补充", semantic: "AI 自动整理" }
 type Mode = keyof typeof modes
-interface Decision { input: Input; task?: string; original?: string; reason: string; called_ms?: number }
+interface Decision { passive?: boolean; input: Input; task?: string; original?: string; reason: string; called_ms?: number }
 interface Board {
   revision: number
   binding: string
   tasks: Task[]
   worker?: { skill: string; follow: boolean; owner?: string; calls?: number[] }
   skills?: { key: string; name: string }[]
-  auto?: { mode: Mode; decisions?: Decision[]; since_ms: number }
+  auto?: { wait_until_ms?: number; mode: Mode; decisions?: Decision[]; since_ms: number }
 }
 type Change =
   | { op: "worker"; skill: string; follow: boolean; takeover: boolean }
@@ -44,7 +44,7 @@ export function MissionBoard({ subscriptionId, ccId, rows, ruleName }: { ruleNam
   const [settings, setSettings] = useState(false)
   const [savedMode, setSavedMode] = useState(false)
   const [dirtyMode, setDirtyMode] = useState(false)
-  const [filter, setFilter] = useState("全部")
+  const [filter, setFilter] = useState("当前任务")
   const [editing, setEditing] = useState<Board>()
   const path = "/api/missions/assist?" + new URLSearchParams({ subscription_id: subscriptionId, cc_id: ccId })
   const client = useQueryClient()
@@ -60,7 +60,7 @@ export function MissionBoard({ subscriptionId, ccId, rows, ruleName }: { ruleNam
       setDirtyMode(false)
       setSavedMode(body.op === "automation")
       if (body.op === "worker") setSettings(false)
-      if (body.op === "create" || body.op === "attach") setFilter("全部")
+      if (body.op === "create" || body.op === "attach") setFilter("当前任务")
     },
   })
   const paused = !!editing || settings || change.isPending || change.isError
@@ -123,7 +123,7 @@ function Automation({ board, save, dirty }: { dirty: (v: boolean) => void; board
     </select>
     <p className="text-xs leading-5 text-text-secondary">{mode === "off" ? "由你创建任务或补充到已有任务，原助手照常工作。" :
       mode === "quote" ? "只在明确引用已有任务的消息时自动补充。首条消息通常需要你手动创建任务。" :
-      "AI 会结合正文、可核实的引用和已有任务判断归属。拿不准时留给你确认。每小时最多 12 次，可能产生费用。"}</p>
+      "AI 会识别首报和跟进。回执和已有结论只记录，关键补充或明确要求复查才重新排队。每小时最多 12 次，超额自动等待，可能产生费用。"}</p>
     {mode !== "off" && <p className="text-xs">只整理启用后触发该规则的新消息。有冲突时等你确认，关闭页面后仍会运行。</p>}
     {board.worker?.owner && <p>如要改回手动整理，请先在下方关闭自动执行。</p>}
     {current !== mode && <Button size="sm" onClick={() => save({ op: "automation", mode })}>保存整理方式</Button>}
@@ -132,15 +132,18 @@ function Automation({ board, save, dirty }: { dirty: (v: boolean) => void; board
 
 function Decisions({ board, select }: { board: Board; select: (id: string) => void }) {
   const decisions = board.auto?.decisions ?? []
+  const [limit, setLimit] = useState(50)
+  const titles = new Map(board.tasks.map(t => [t.id, t.title]))
+  const until = board.auto?.wait_until_ms
   const focus = useAppStore(s => s.setFocusedInboxId)
   return <section>
-      {decisions.length >= 1000 && <p role="alert">已达自动判断记录上限，请手动整理消息。</p>}
+      {until && <p role="status">本小时整理次数已用完，{new Date(until).toLocaleTimeString()} 后自动继续。</p>}
       {decisions.length > 0 && <details>
-        <summary className="cursor-pointer">整理记录 · {decisions.length} 条 · {decisions.filter(d => !d.task).length} 条待确认</summary>
+        <summary className="cursor-pointer">整理记录 · {decisions.length} 条 · {decisions.filter(d => !d.task && !d.passive).length} 条待确认</summary>
         <ol className="max-h-56 overflow-auto">
-          {decisions.slice().reverse().map(d => <li key={d.input.message_id} className="border-t border-border py-1">
+          {decisions.slice(-limit).reverse().map(d => <li key={d.input.message_id} className="border-t border-border py-1">
             <div className="flex flex-wrap gap-x-2">
-              <strong>{board.tasks.find(t => t.id === d.task)?.title ?? d.task ?? "待确认"}</strong>
+              <strong>{d.task ? titles.get(d.task) ?? d.task : d.passive ? "无需处理" : "待确认"}</strong>
               {d.original && d.original !== d.task && <span>原属 {d.original}</span>}
               <span>{d.reason}</span>
               {d.called_ms && <span className="text-text-muted">AI</span>}
@@ -149,6 +152,7 @@ function Decisions({ board, select }: { board: Board; select: (id: string) => vo
             {!d.task && <button type="button" className={action + " ml-2"} onClick={() => select(d.input.message_id)}>手动处理</button>}
           </li>)}
         </ol>
+        {decisions.length > limit && <button type="button" className={action} onClick={() => setLimit(limit + 50)}>查看更早记录</button>}
       </details>}
     </section>
 }
@@ -181,7 +185,7 @@ function WorkerSettings({ board, save }: { board: Board; save: (body: Change) =>
       <p>执行材料包含标题、进展、关联消息和上次摘要。每小时最多执行 12 次，超额等待。</p>
       <p className="text-amber-700 dark:text-amber-300">{skill === "review-v1"
         ? "交给代理模型只读研判，可能产生费用。"
-        : "Agent + 工具会先由 AI 判断是否查询，可能产生费用。只启用已审查的本机只读程序。"}</p>
+        : "业务工具仅限已授权的只读查询。直接调用 Skill 的结果保存在个人摘要中，不发到群里。可能产生模型费用。"}</p>
       <label className="block"><input type="checkbox" checked={follow} onChange={e => setFollow(e.target.checked)} /> 允许按需复查</label>
       <p className="text-xs">只有工具请求时才会在 15 分钟后再查，最多复查 2 次。已有结论就停止。</p>
     </>}
@@ -236,8 +240,17 @@ function BoardEditor({ board, rows, save, path, filter, setFilter }: { filter: s
   const [target, setTarget] = useState("")
   const [title, setTitle] = useState("")
   const [missing, setMissing] = useState(false)
-  const filters = ["全部", ...Object.values(states)]
-  const tasks = board.tasks.filter(t => filter === "全部" || filter === states[t.state]).reverse()
+  const [limit, setLimit] = useState(50)
+  const filters = ["当前任务", "历史任务", ...Object.values(states)]
+  const matches = (t: Task, f: string) => f === "当前任务" ? active(t) : f === "历史任务" ? !active(t) : f === states[t.state]
+  const tasks = board.tasks.filter(t => matches(t, filter)).reverse()
+  const progress = new Map<string, Decision[]>()
+  for (const d of board.auto?.decisions ?? []) {
+    if (d.passive && d.task) {
+      if (!progress.has(d.task)) progress.set(d.task, [])
+      progress.get(d.task)?.push(d)
+    }
+  }
   const decisions = new Map(board.auto?.decisions?.map(d => [d.input.message_id, d]))
   const byID = new Map(rows.map(row => [row.message_id, row]))
   const used = new Set(board.tasks.flatMap(t => t.inputs.map(i => i.message_id)))
@@ -271,16 +284,16 @@ function BoardEditor({ board, rows, save, path, filter, setFilter }: { filter: s
         </>}
       </> : null}
       <div role="group" className="flex flex-wrap gap-1 py-1" aria-label="按状态筛选">
-        {filters.map(f => <button type="button" aria-pressed={filter === f} key={f} onClick={() => setFilter(f)}
+        {filters.map(f => <button type="button" aria-pressed={filter === f} key={f} onClick={() => { setFilter(f); setLimit(50) }}
           className="rounded-md px-2 py-1 text-text-secondary hover:bg-surface-muted aria-pressed:bg-primary-soft aria-pressed:text-primary">
-          {f} {board.tasks.filter(t => f === "全部" || states[t.state] === f).length}
+          {f} {board.tasks.filter(t => matches(t, f)).length}
         </button>)}
       </div>
       <div className="space-y-2">
         {!tasks.length && <p className="rounded-lg border border-dashed border-border p-4 text-text-muted">
           {board.tasks.length ? "该状态下暂无任务" : available.length ? "还没有任务。从上方选择一条消息创建任务。" : "暂无任务。触发本规则的新消息可在这里整理，点击「任务设置」选择自动整理方式。"}
         </p>}
-        {tasks.map(t => (
+        {tasks.slice(0, limit).map(t => (
           <details key={t.id} className="group/card space-y-2 rounded-lg border border-border p-3">
             <summary className="cursor-pointer break-words">
               <span className="text-sm font-semibold">{t.title}</span>
@@ -288,6 +301,9 @@ function BoardEditor({ board, rows, save, path, filter, setFilter }: { filter: s
               {(t.run?.summary || t.note) && <span className="mt-1 line-clamp-2 group-open/card:hidden break-all text-text-muted">{t.run?.summary || t.note}</span>}
             </summary>
             <TaskResult task={t} board={board} save={save} path={path} />
+            {progress.get(t.id)?.map(d => <div className="text-text-muted" key={d.input.message_id}>
+              {d.reason} <button type="button" className={action} onClick={() => focus(d.input.item_id)}>查看进展原文</button>
+            </div>)}
             <strong>关联消息 · 按加入顺序</strong>
             <ol className="space-y-2 border-l border-border pl-2">
               {t.inputs.map((i, index) => {
@@ -313,6 +329,7 @@ function BoardEditor({ board, rows, save, path, filter, setFilter }: { filter: s
             </div>
           </details>
         ))}
+        {tasks.length > limit && <button type="button" className={action} onClick={() => setLimit(limit + 50)}>查看更多任务</button>}
       </div>
     </div>
   )

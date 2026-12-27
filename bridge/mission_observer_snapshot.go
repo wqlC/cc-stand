@@ -3,7 +3,10 @@ package bridge
 import (
 	"cmp"
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 
 	"github.com/alibaba/cc-stand/dingconfig"
@@ -44,10 +47,53 @@ func (e *Engine) observeCC(ctx context.Context, subID, ccID string) (MissionObse
 func (s *Store) observationInputs(ctx context.Context, sub dingconfig.SubscriptionConfig, rule CCRule) ([]MissionSample, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.observationInputsLocked(ctx, sub, rule)
+	return s.observationInputsLocked(ctx, sub, rule, s.state.Inbox)
 }
 
-func (s *Store) observationInputsLocked(ctx context.Context, sub dingconfig.SubscriptionConfig, rule CCRule) ([]MissionSample, error) {
+// Read only receipts still needed by this takeover. Never repopulate the
+// resident inbox, or let archived messages widen the observation preview.
+func (s *Store) boardInputsLocked(ctx context.Context, tx *sql.Tx, sub dingconfig.SubscriptionConfig, rule CCRule, b *missionBoard) ([]MissionSample, error) {
+	items := s.state.Inbox
+	if b.takesOver() && b.Auto != nil && len(s.inboxSummaries) > 0 {
+		active := map[string]bool{}
+		for _, task := range b.Tasks {
+			active[task.ID] = task.State == "open" || task.State == "waiting"
+		}
+		skip := map[string]bool{}
+		for _, d := range b.Auto.Decisions {
+			skip[d.Input.ItemID] = !active[d.Task]
+		}
+		var copied bool
+		for id, summary := range s.inboxSummaries {
+			if summary.SubscriptionID != sub.ID || summary.BoardOwner != b.Worker.Owner || skip[id] || items[id] != nil {
+				continue
+			}
+			var raw []byte
+			err := tx.QueryRowContext(ctx, "SELECT data FROM inbox WHERE id = ?", id).Scan(&raw)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			var item InboxItem
+			if err := json.Unmarshal(raw, &item); err != nil {
+				return nil, err
+			}
+			if item.ID != id || item.BoardOwner != b.Worker.Owner {
+				continue
+			}
+			if !copied {
+				items = maps.Clone(items)
+				copied = true
+			}
+			items[id] = &item
+		}
+	}
+	return s.observationInputsLocked(ctx, sub, rule, items)
+}
+
+func (s *Store) observationInputsLocked(ctx context.Context, sub dingconfig.SubscriptionConfig, rule CCRule, items map[string]*InboxItem) ([]MissionSample, error) {
 	endpoint := missionEndpointRef(sub)
 	conversation := cmp.Or(sub.Source.ConversationID, sub.Source.Target)
 	anchors := make(map[string][]string)
@@ -57,7 +103,7 @@ func (s *Store) observationInputsLocked(ctx context.Context, sub dingconfig.Subs
 		}
 	}
 	var samples []MissionSample
-	for _, item := range s.state.Inbox {
+	for _, item := range items {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}

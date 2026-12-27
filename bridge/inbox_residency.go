@@ -19,6 +19,7 @@ import "time"
 type inboxSummary struct {
 	ID             string
 	SubscriptionID string
+	BoardOwner     string // Takeover generation for on-demand task recovery.
 	Status         InboxStatus
 	Direct         bool
 	CreatedAt      time.Time
@@ -33,6 +34,7 @@ func summarizeInboxItem(item *InboxItem) inboxSummary {
 	summary := inboxSummary{
 		ID:             item.ID,
 		SubscriptionID: item.SubscriptionID,
+		BoardOwner:     item.BoardOwner,
 		Status:         item.Status,
 		Direct:         item.Direct,
 		CreatedAt:      item.CreatedAt,

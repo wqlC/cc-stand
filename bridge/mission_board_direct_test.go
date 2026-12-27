@@ -44,6 +44,9 @@ func TestMissionBoardDirectSkill(t *testing.T) {
 		t.Fatal("not installed")
 	}
 	sk := skills[1]
+	if !sk.authorized(dir, "stand") {
+		t.Fatal("missing grant")
+	}
 	live := true
 	r := &skillRun{dir: src, inputs: []string{"ref/123 ref/456"}, valid: func() bool { return live }, values: map[string]map[string]string{}, skill: sk.direct}
 	check := func(name, arg, want string) {
@@ -66,6 +69,9 @@ func TestMissionBoardDirectSkill(t *testing.T) {
 	live = false
 	check("run", "123", "")
 	write(filepath.Join(src, "secret.py"), "# changed")
+	if !sk.authorized(dir, "stand") || string(sk.direct.files["secret.py"]) != "# code" {
+		t.Fatal("snapshot mutated")
+	}
 	if _, ok := getBoardSkill(dir, "stand", sk.Key); ok {
 		t.Fatal("script changed without invalidation")
 	}
@@ -74,6 +80,10 @@ func TestMissionBoardDirectSkill(t *testing.T) {
 	}
 	if len(boardSkills(dir, "stand")) != 1 {
 		t.Fatal("symlink admitted")
+	}
+	write(filepath.Join(target, "skill.json"), "{}")
+	if sk.authorized(dir, "stand") {
+		t.Fatal("revoked grant accepted")
 	}
 }
 

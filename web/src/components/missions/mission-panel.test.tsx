@@ -42,6 +42,26 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
 describe("Mission conversation context", () => {
+  it("keeps receipts out of the review count and shows deferred work and history", async () => {
+    const input = { item_id: "i", message_id: "m" }
+    const task = { id: "T1", title: "当前告警", inputs: [input], state: "open", note: "" }
+    vi.mocked(api.get).mockResolvedValue({ binding: "v1", revision: 2,
+      tasks: [task, { ...task, id: "T2", title: "之前的告警", state: "done" }],
+      auto: { mode: "semantic", wait_until_ms: Date.now() + 60000, decisions: [
+        { input, passive: true, reason: "已忽略" },
+        { input: { item_id: "i2", message_id: "m2" }, passive: true, task: "T1", reason: "仅记录 · 收到结论" },
+      ] },
+    })
+    renderWithQuery(<MissionBoard subscriptionId="b" ccId="cc-1" rows={[]} />)
+    expect(await screen.findByText(/后自动继续/)).toBeVisible()
+    expect(screen.getByText(/0 条待确认/)).toBeVisible()
+    expect(screen.queryByText("之前的告警")).toBeNull()
+    fireEvent.click(screen.getByText(/T1 · 进行中/))
+    expect(screen.getByText("查看进展原文")).toBeVisible()
+    fireEvent.click(screen.getByText("历史任务 1"))
+    expect(screen.getByText("之前的告警")).toBeVisible()
+  })
+
   it("keeps pending edits across refreshes and filters by task state", async () => {
     const task = { id: "T01", title: "曝光", state: "open", note: "", inputs: [] }
     const board = { binding: "b", revision: 3, tasks: [task, { ...task, id: "T02", title: "点击", state: "done" }] }

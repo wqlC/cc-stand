@@ -15,6 +15,7 @@ type boardAutomation struct {
 	Mode      string          `json:"mode"`
 	Since     int64           `json:"since_ms"`
 	Decisions []boardDecision `json:"decisions,omitempty"`
+	WaitUntil int64           `json:"wait_until_ms,omitempty"`
 }
 
 type boardDecision struct {
@@ -23,6 +24,7 @@ type boardDecision struct {
 	Reason   string     `json:"reason"`
 	Called   int64      `json:"called_ms,omitempty"`
 	Original string     `json:"original,omitempty"`
+	Passive  bool       `json:"passive,omitempty"` // acknowledged without another execution
 }
 
 func (a *boardAutomation) enabled() bool {
@@ -44,12 +46,11 @@ func (a *boardAutomation) manual(b *missionBoard, c boardChange) {
 		if d.Input.MessageID == c.Input.MessageID {
 			a.Decisions[i].Task = task
 			a.Decisions[i].Reason = "人工调整"
+			a.Decisions[i].Passive = false
 			return
 		}
 	}
-	if len(a.Decisions) < 1000 {
-		a.Decisions = append(a.Decisions, boardDecision{Input: c.Input, Task: task, Reason: "人工调整"})
-	}
+	a.Decisions = append(a.Decisions, boardDecision{Input: c.Input, Task: task, Reason: "人工调整"})
 }
 
 type boardScope struct{ sub, cc, binding string }
@@ -201,15 +202,21 @@ func (j *boardJob) stepOne(b *missionBoard, samples []MissionSample, profile din
 		route.commit(b, d)
 		return true, nil
 	}
-	if len(a.Decisions) >= 1000 {
+	if a.Mode == "semantic" && a.WaitUntil > now.UnixMilli() {
 		return false, nil
 	}
+	wasWaiting := a.WaitUntil != 0
+	a.WaitUntil = 0
 	seen := map[string]bool{}
 	calls := 0
+	var oldest int64
 	for _, d := range a.Decisions {
 		seen[d.Input.MessageID] = true
 		if d.Called > now.Add(-time.Hour).UnixMilli() {
 			calls++
+			if oldest == 0 || d.Called < oldest {
+				oldest = d.Called
+			}
 		}
 	}
 	for _, t := range b.Tasks {
@@ -235,7 +242,7 @@ func (j *boardJob) stepOne(b *missionBoard, samples []MissionSample, profile din
 		}
 	}
 	if next == nil {
-		return false, nil
+		return wasWaiting, nil
 	}
 	j.input = boardInput{next.itemID, next.ID}
 	d := boardDecision{Input: j.input}
@@ -248,7 +255,9 @@ func (j *boardJob) stepOne(b *missionBoard, samples []MissionSample, profile din
 	case profileErr != nil:
 		d.Reason = "模型不可用"
 	case calls >= 12:
-		d.Reason = "已达每小时调用上限"
+		// Do not consume the message. The next scan picks the oldest unseen input.
+		a.WaitUntil = oldest + time.Hour.Milliseconds()
+		return true, nil
 	default:
 		d.Called = now.UnixMilli()
 		d.Reason = "判断中或结果未提交"

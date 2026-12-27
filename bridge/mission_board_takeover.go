@@ -15,15 +15,20 @@ func (b *missionBoard) takesOver() bool {
 }
 
 // Prior messages may supply context but cannot authorize a new run.
-func (s *Store) ownsLatestLocked(b *missionBoard, t *boardTask) bool {
+func (b *missionBoard) ownsLatest(t *boardTask, samples []MissionSample) bool {
 	if !b.takesOver() {
 		return true
 	}
 	if len(t.Inputs) == 0 {
 		return false
 	}
-	item := s.state.Inbox[t.Inputs[len(t.Inputs)-1].ItemID]
-	return item != nil && item.BoardOwner == b.Worker.Owner
+	last := t.Inputs[len(t.Inputs)-1]
+	for _, m := range samples {
+		if m.ID == last.MessageID && m.itemID == last.ItemID {
+			return m.owner == b.Worker.Owner
+		}
+	}
+	return false
 }
 
 // Called only for automatic triggers, before any pending queue, reaction or

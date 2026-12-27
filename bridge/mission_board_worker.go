@@ -137,15 +137,21 @@ func (e *Engine) workBoardLocked(ctx context.Context, tx *sql.Tx, b *missionBoar
 		return b, nil
 	}
 	r := task.Run
-	sk, ok := getBoardSkill(e.store.dataDir, cc.rule.StandID, cfg.Skill)
-	if !ok || r.Skill != cfg.Skill || task.State == "done" || task.State == "stopped" || !e.store.ownsLatestLocked(b, task) {
+	sk := w.skill
+	var ok bool
+	if w.checkOnly && sk.direct != nil {
+		ok = sk.Key == cfg.Skill && sk.authorized(e.store.dataDir, cc.rule.StandID)
+	} else {
+		sk, ok = getBoardSkill(e.store.dataDir, cc.rule.StandID, cfg.Skill)
+	}
+	if !ok || r.Skill != cfg.Skill || task.State == "done" || task.State == "stopped" {
 		if w.checkOnly {
 			return nil, errBoardConflict
 		}
 		r.Status = "blocked"
 		return persistBoard(ctx, tx, sub.ID, b)
 	}
-	samples, err := e.store.observationInputsLocked(ctx, sub, cc.rule)
+	samples, err := e.store.boardInputsLocked(ctx, tx, sub, cc.rule, b)
 	if err != nil {
 		return nil, err
 	}
@@ -169,7 +175,7 @@ func (e *Engine) workBoardLocked(ctx context.Context, tx *sql.Tx, b *missionBoar
 	} else if sk.Key == reviewKey || sk.manual != "" {
 		a.profile, err = agentConfigFrom(e.cfg, deriveCCSub(sub, cc), "proxy", e.agents())
 	}
-	if err != nil || a.collect(b, samples) != nil {
+	if err != nil || !b.ownsLatest(task, samples) || a.collect(b, samples) != nil {
 		if w.checkOnly {
 			return nil, errBoardConflict
 		}

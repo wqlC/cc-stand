@@ -1,5 +1,9 @@
 # Inbox 最小常驻设计（inbox minimal residency）
 
+个人任务接管在摘要里保留已有的 BoardOwner 标识。任务板按同订阅、同接管代次筛选摘要，
+在当前事务内按主键读取待归单和活动任务相关的条目，既不恢复常驻也不扩大观察页的范围。
+启动加载和运行中逐出共用同一个摘要构造函数。无需修改 SQLite 表或复制消息正文。
+
 状态：L1 实施中。审计依据见 `docs/inbox-residency-audit-20260820.md`；
 终态年龄驱逐的安全网见 `docs/inbox-terminal-eviction-design.md`。
 

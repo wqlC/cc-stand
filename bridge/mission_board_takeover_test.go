@@ -121,12 +121,18 @@ echo '{"status":"done","summary":"checked","reply":""}'
 		t.Fatal("replay", err)
 	}
 	submit("b", "a")
+	if n, err := store.EvictTerminalInbox(time.Now().Add(time.Hour)); err != nil || n < 2 {
+		t.Fatal("expected archived task and unprocessed follow-up", n, err)
+	}
 	if err := e.scanBoards(ctx); err != nil {
 		t.Fatal(err)
 	}
 	job = claim()
 	if job.runID == "" || len(board().Tasks[0].Inputs) != 2 || len(routePending(w)) != 0 {
 		t.Fatal("lost quote or leaked to proxy")
+	}
+	if err := e.scanBoards(ctx); err != nil || len(board().Tasks[0].Inputs) != 2 || claim().runID != "" {
+		t.Fatal("archive replay duplicated work", err)
 	}
 	board(boardChange{Op: "worker"})
 	job.finish = true

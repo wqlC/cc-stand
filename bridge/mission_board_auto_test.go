@@ -16,6 +16,34 @@ import (
 const createAuto = `{"action":"create","ref":"","title":"计划 71001 无曝光","reason":"新问题"}`
 const attachAuto = `{"action":"attach","ref":"C1","title":"","reason":"同一问题的进展"}`
 
+func TestMissionBoardLongTaskKeepsFirstAndRecent(t *testing.T) {
+	task := boardTask{ID: "T1", State: "open"}
+	var samples []MissionSample
+	for i := 1; i <= 32; i++ {
+		id := fmt.Sprint(i)
+		task.Inputs = append(task.Inputs, boardInput{id, id})
+		if i == 1 || i >= 4 {
+			samples = append(samples, MissionSample{ID: id, itemID: id, Text: id})
+		}
+	}
+	b := &missionBoard{Tasks: []boardTask{task}}
+	a := boardAnalysis{TaskID: task.ID}
+	if err := a.collect(b, samples); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Inputs  []string
+		Omitted bool `json:"earlier_updates_omitted"`
+	}
+	if json.Unmarshal(a.payload, &got) != nil || !got.Omitted || len(got.Inputs) != 30 ||
+		got.Inputs[0] != "1" || got.Inputs[1] != "4" || got.Inputs[29] != "32" || len(b.Tasks[0].Inputs) != 32 {
+		t.Fatal("expected first and latest updates without changing task history")
+	}
+	if a.collect(b, samples[1:]) == nil {
+		t.Fatal("missing first message must block analysis")
+	}
+}
+
 func TestMissionBoardAutomaticLifecycle(t *testing.T) {
 	e, sub, _, _, _ := newMissionFlowTestEngine(t)
 	ctx := t.Context()
@@ -281,8 +309,13 @@ func TestMissionBoardRouteSafety(t *testing.T) {
 	}
 	job := &boardJob{}
 	changed, err := job.step(b, []MissionSample{{ID: "a", itemID: "ia", Text: "计划 71001 无曝光"}, {ID: "x", itemID: "ix", AtMS: 2, Text: "计划 71001 补充"}}, dingconfig.AgentConfig{}, nil, now)
-	if err != nil || !changed || job.payload != nil || !strings.Contains(b.Auto.Decisions[12].Reason, "上限") {
+	if err != nil || !changed || job.payload != nil || len(b.Auto.Decisions) != 12 || b.Auto.WaitUntil != now.Add(time.Hour).UnixMilli() {
 		t.Fatal("budget not enforced")
+	}
+	job = &boardJob{}
+	changed, err = job.step(b, []MissionSample{{ID: "a", itemID: "ia", Text: "计划 71001 无曝光"}, {ID: "x", itemID: "ix", AtMS: 2, Text: "计划 71001 补充"}}, dingconfig.AgentConfig{}, nil, now.Add(time.Hour))
+	if err != nil || !changed || job.payload == nil || job.input.MessageID != "x" || b.Auto.WaitUntil != 0 {
+		t.Fatal("waiting input lost")
 	}
 }
 
@@ -317,5 +350,81 @@ func TestMissionBoardSemanticContext(t *testing.T) {
 		if prepareBoardRoute(b, samples, boardInput{"ix", "x"}).payload == nil {
 			t.Fatal("text blocked before classification")
 		}
+	}
+}
+
+func TestMissionBoardProgressDoesNotRestart(t *testing.T) {
+	run := &taskRun{ID: "running", Status: "running"}
+	b := &missionBoard{Auto: &boardAutomation{Mode: "semantic", Since: 1}, Worker: &boardWorker{Skill: reviewKey}, Tasks: []boardTask{
+		{ID: "stale", State: "waiting", Inputs: []boardInput{{"old", "old"}}},
+		{ID: "live", State: "open", Inputs: []boardInput{{"a", "a"}}, Run: run},
+	}}
+	rows := []MissionSample{{ID: "a", itemID: "a", Text: "首报", AtMS: 1}, {ID: "b", itemID: "b", Text: "排查结论", AtMS: 2}}
+	d := boardDecision{Input: boardInput{"b", "b"}}
+	r := prepareBoardRoute(b, rows, d.Input)
+	if len(r.candidates) != 1 || r.candidates[0].task != "live" {
+		t.Fatal("stale candidate blocks new input")
+	}
+	r.classify(strings.Replace(attachAuto, "attach", "record", 1))
+	r.commit(b, &d)
+	b.Auto.Decisions = append(b.Auto.Decisions, d)
+	if !d.Passive || d.Task != "live" || b.Tasks[1].Run != run || len(b.Tasks[1].Inputs) != 1 {
+		t.Fatal("receipt changed execution")
+	}
+	rows = append(rows, MissionSample{ID: "c", itemID: "c", Text: "请复查", QuoteID: "b", AtMS: 3})
+	r = prepareBoardRoute(b, rows, boardInput{"c", "c"})
+	if !strings.Contains(string(r.payload), `"quote_ref":"C1"`) {
+		t.Fatal("lost progress quote")
+	}
+	r.classify(attachAuto)
+	r.commit(b, &boardDecision{Input: boardInput{"c", "c"}})
+	if len(b.Tasks[1].Inputs) != 2 || b.Tasks[1].Run.Status != "queued" {
+		t.Fatal("explicit recheck not queued")
+	}
+	rows = append(rows, MissionSample{ID: "d", itemID: "d", Text: "这个", QuoteID: "old", AtMS: 4})
+	if r := prepareBoardRoute(b, rows, boardInput{"d", "d"}); r.payload != nil {
+		t.Fatal("missing quoted task must stay uncertain")
+	}
+}
+
+func TestMissionBoardHistoryKeepsProcessing(t *testing.T) {
+	b := &missionBoard{Auto: &boardAutomation{Mode: "semantic", Since: 1}}
+	rows := []MissionSample{}
+	for i := 0; i < 1001; i++ {
+		id := fmt.Sprint(i)
+		c := boardChange{Op: "create", Title: "t", Input: boardInput{id, id}}
+		if err := b.apply(c); err != nil {
+			t.Fatal(i, err)
+		}
+		b.Auto.manual(b, c)
+		b.Revision++
+		if i < 900 {
+			b.Tasks[i].State = "done"
+		}
+		rows = append(rows, MissionSample{ID: id, itemID: id, Text: "告警", AtMS: 2})
+	}
+	rows = append(rows, MissionSample{ID: "next", itemID: "next", Text: "收到", AtMS: 3, QuoteID: "900"})
+	j := boardJob{}
+	now := time.Now()
+	advance := func() {
+		t.Helper()
+		ok, err := j.stepOne(b, rows, dingconfig.AgentConfig{}, nil, now)
+		if err != nil || !ok {
+			t.Fatal(err)
+		}
+	}
+	advance()
+	if j.input.MessageID != "next" || !strings.Contains(string(j.payload), `"quote_ref":"C1"`) || !strings.Contains(string(j.payload), `"earlier_tasks_omitted"`) {
+		t.Fatal("history stopped progress or lost quote")
+	}
+	j.answer = `{"action":"ignore","ref":"","title":"","reason":"无关"}`
+	j.finish = true
+	advance()
+	if !b.Auto.Decisions[1001].Passive {
+		t.Fatal("ack needs review")
+	}
+	j = boardJob{}
+	if ok, err := j.stepOne(b, rows, dingconfig.AgentConfig{}, nil, now); err != nil || ok {
+		t.Fatal("duplicate after history limit")
 	}
 }

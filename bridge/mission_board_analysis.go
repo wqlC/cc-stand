@@ -25,11 +25,15 @@ func (a *boardAnalysis) collect(board *missionBoard, samples []MissionSample) er
 		if task.ID != a.TaskID {
 			continue
 		}
-		if task.State != "open" && task.State != "waiting" || len(task.Inputs) == 0 || len(task.Inputs) > 30 {
+		if task.State != "open" && task.State != "waiting" || len(task.Inputs) == 0 {
 			return errBoardConflict
 		}
-		texts := make([]string, 0, len(task.Inputs))
-		for _, input := range task.Inputs {
+		inputs := task.Inputs
+		if len(inputs) > 30 {
+			inputs = append([]boardInput{inputs[0]}, inputs[len(inputs)-29:]...)
+		}
+		texts := make([]string, 0, len(inputs))
+		for _, input := range inputs {
 			count := 0
 			for _, sample := range samples {
 				if sample.ID == input.MessageID {
@@ -44,7 +48,11 @@ func (a *boardAnalysis) collect(board *missionBoard, samples []MissionSample) er
 				return errBoardConflict
 			}
 		}
-		raw, err := json.Marshal(map[string]any{"title": task.Title, "note": task.Note, "inputs": texts})
+		material := map[string]any{"title": task.Title, "note": task.Note, "inputs": texts}
+		if len(inputs) != len(task.Inputs) {
+			material["earlier_updates_omitted"] = true
+		}
+		raw, err := json.Marshal(material)
 		if err != nil || len(raw) > 32<<10 {
 			return errBoardConflict
 		}
