@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -12,8 +13,8 @@ import (
 	platformapi "github.com/alibaba/cc-stand/platform"
 )
 
-const createAuto = `{"action":"create","ref":"","confidence":"high","evidence":"计划 71001"}`
-const attachAuto = `{"action":"attach","ref":"C1","confidence":"high","evidence":"计划 71001"}`
+const createAuto = `{"action":"create","ref":"","title":"计划 71001 无曝光","reason":"新问题"}`
+const attachAuto = `{"action":"attach","ref":"C1","title":"","reason":"同一问题的进展"}`
 
 func TestMissionBoardAutomaticLifecycle(t *testing.T) {
 	e, sub, _, _, _ := newMissionFlowTestEngine(t)
@@ -217,13 +218,11 @@ func TestMissionBoardAutoGuards(t *testing.T) {
 	if r.payload == nil {
 		t.Fatal("missing named component")
 	}
-	r.classify(strings.Replace(attachAuto, "计划 71001", "支付网关", 1))
+	r.classify(attachAuto)
 	if r.task != "T" {
 		t.Fatal("named component not matched")
 	}
-	if r := route("semantic", []boardTask{task, task, task, task}, base, input); r.payload != nil {
-		t.Fatal("too many candidates")
-	}
+
 	input.QuoteID = "open"
 	duplicate := MissionSample{ID: "open", itemID: "other"}
 	if r := route("semantic", tasks, base, input, duplicate); r.payload != nil || r.task != "" {
@@ -242,17 +241,17 @@ func TestMissionBoardRouteSafety(t *testing.T) {
 	b := &missionBoard{Auto: &boardAutomation{Mode: "semantic", Since: 1}, Tasks: []boardTask{{ID: "a", Title: "计划 71001", State: "open", Inputs: []boardInput{{"ia", "a"}}}}}
 	for _, tc := range []struct{ text, quote, raw, want string }{
 		{"计划 71001 还没恢复", "", attachAuto, "a"},
-		{"计划 71001 还没恢复", "", createAuto, ""},
-		{"计划 71001 还没恢复", "", strings.Replace(attachAuto, "high", "low", 1), ""},
+		{"计划 71001 还没恢复", "", strings.Replace(createAuto, `"ref":""`, `"ref":"C1"`, 1), ""},
+		{"计划 71001 还没恢复", "", strings.Replace(attachAuto, "attach", "other", 1), ""},
 		{"计划 71001 还没恢复", "", strings.Replace(attachAuto, "C1", "C2", 1), ""},
-		{"计划 71001 还没恢复", "", strings.Replace(attachAuto, "71001", "71002", 1), ""},
+		{"计划 71001 还没恢复", "", strings.Replace(attachAuto, `"title":""`, `"title":null`, 1), ""},
 		{"计划 71001 还没恢复", "", strings.Replace(attachAuto, "{", `{"send":true,`, 1), ""},
 		{"计划 71001 消耗上涨", "a", "", ""},
 		{"计划 71001 与计划 82002", "a", "", ""},
 		{"不是这个问题", "a", "", ""},
 		{"九点开始", "a", "", "a"},
 		{"九点开始", "missing", "", ""},
-		{"还是不行", "", attachAuto, ""},
+		{"还是不行", "", `{"action":"review","ref":"","title":"","reason":"指代不明"}`, ""},
 	} {
 		samples := []MissionSample{{ID: "a", itemID: "ia", Text: "计划 71001 无曝光"}, {ID: "x", itemID: "ix", Text: tc.text, QuoteID: tc.quote}}
 		route := prepareBoardRoute(b, samples, boardInput{"ix", "x"})
@@ -271,5 +270,39 @@ func TestMissionBoardRouteSafety(t *testing.T) {
 	changed, err := job.step(b, []MissionSample{{ID: "a", itemID: "ia", Text: "计划 71001 无曝光"}, {ID: "x", itemID: "ix", AtMS: 2, Text: "计划 71001 补充"}}, dingconfig.AgentConfig{}, nil, now)
 	if err != nil || !changed || job.payload != nil || !strings.Contains(b.Auto.Decisions[12].Reason, "上限") {
 		t.Fatal("budget not enforced")
+	}
+}
+
+func TestMissionBoardSemanticContext(t *testing.T) {
+	b := &missionBoard{Auto: &boardAutomation{Mode: "semantic"}}
+	msg := strings.Repeat("规则 178945，任务 123456，2026年曝光和消耗变化。", 100)
+	samples := []MissionSample{{ID: "x", itemID: "ix", Text: msg}}
+	for i := range 5 {
+		id := fmt.Sprint(i)
+		b.Tasks = append(b.Tasks, boardTask{ID: "private" + id, State: "open", Title: "报警" + id,
+			Note: "private note", Run: &taskRun{Summary: "private report"},
+			Inputs: []boardInput{{"i" + id, id}, {"ij" + id, "j" + id}}})
+		samples = append(samples, MissionSample{ID: id, itemID: "i" + id, Text: "首条" + id},
+			MissionSample{ID: "j" + id, itemID: "ij" + id, Text: "最近补充" + id})
+	}
+	b.Tasks[4].State = "stopped"
+	r := prepareBoardRoute(b, samples, boardInput{"ix", "x"})
+	var data struct {
+		Message    string
+		Candidates []autoCandidate
+	}
+	if json.Unmarshal(r.payload, &data) != nil || data.Message != msg || len(data.Candidates) != 4 ||
+		data.Candidates[3].Latest != "最近补充3" || strings.Contains(string(r.payload), "private") {
+		t.Fatal("incorrect message, candidates or privacy boundary")
+	}
+	r.classify(strings.Replace(attachAuto, "C1", "C4", 1))
+	if r.task != "private3" {
+		t.Fatal("fourth candidate unavailable")
+	}
+	for _, text := range []string{"嗯", "这个还是一样", "昨晚开始告警，服务不可用"} {
+		samples[0].Text = text
+		if prepareBoardRoute(b, samples, boardInput{"ix", "x"}).payload == nil {
+			t.Fatal("text blocked before classification")
+		}
 	}
 }
