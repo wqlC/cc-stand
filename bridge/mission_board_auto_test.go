@@ -62,6 +62,9 @@ func TestMissionBoardAutomaticLifecycle(t *testing.T) {
 		}
 		calls++
 		reply := attachAuto
+		if calls == 4 {
+			reply = `{"action":"review","ref":"","title":"","reason":"对象变化"}`
+		}
 		if calls == 1 {
 			reply = createAuto
 		}
@@ -90,7 +93,7 @@ func TestMissionBoardAutomaticLifecycle(t *testing.T) {
 	edit(boardChange{Op: "state", TaskID: id, State: "waiting"})
 	put("b", "从九点开始", "opena")
 	scan()
-	if calls != 1 || read().Tasks[0].State != "open" {
+	if calls != 2 || read().Tasks[0].State != "open" {
 		t.Fatal("trusted quote")
 	}
 	put("c", "计划 71001 到现在都没量", "")
@@ -99,7 +102,7 @@ func TestMissionBoardAutomaticLifecycle(t *testing.T) {
 	scan()
 	scan()
 	b = read()
-	if calls != 2 || len(b.Tasks[0].Inputs) != 3 || len(b.Auto.Decisions) != 4 || b.Auto.Decisions[3].Task != "" {
+	if calls != 4 || len(b.Tasks[0].Inputs) != 3 || len(b.Auto.Decisions) != 4 || b.Auto.Decisions[3].Task != "" {
 		t.Fatalf("routing: %+v calls %d", b.Auto, calls)
 	}
 	edit(boardChange{Op: "detach", TaskID: id, Input: boardInput{"ic", "c"}})
@@ -114,7 +117,7 @@ func TestMissionBoardAutomaticLifecycle(t *testing.T) {
 	defer store.Close()
 	e.store = store
 	scan()
-	if calls != 2 || len(read().Tasks[0].Inputs) != 2 || read().Auto.Decisions[2].Original != id {
+	if calls != 4 || len(read().Tasks[0].Inputs) != 2 || read().Auto.Decisions[2].Original != id {
 		t.Fatal("correction lost")
 	}
 	// Finish a worker attempt during a pending semantic classification.
@@ -151,7 +154,7 @@ func TestMissionBoardAutomaticLifecycle(t *testing.T) {
 		t.Fatal("reservation", err)
 	}
 	scan()
-	if calls != 2 {
+	if calls != 4 {
 		t.Fatal("reservation repeated")
 	}
 	edit(boardChange{Op: "automation", Mode: "off"})
@@ -163,7 +166,7 @@ func TestMissionBoardAutomaticLifecycle(t *testing.T) {
 	}
 	put("f", "继续", "a")
 	scan()
-	if len(read().Tasks[0].Inputs) != 2 || calls != 2 {
+	if len(read().Tasks[0].Inputs) != 2 || calls != 4 {
 		t.Fatal("off")
 	}
 	stop := e.startBoardAutomation(context.Background())
@@ -187,6 +190,13 @@ func TestMissionBoardBatchStopsAtReservation(t *testing.T) {
 			t.Fatal("no progress", err)
 		}
 	}
+	first := &boardJob{}
+	advance(first)
+	if first.input.MessageID != "b" || !strings.Contains(string(first.payload), `"quote_ref":"C1"`) {
+		t.Fatal("missing quote context")
+	}
+	first.finish, first.answer = true, attachAuto
+	advance(first)
 	j := &boardJob{}
 	advance(j)
 	if j.payload == nil || j.input.MessageID != "c" || len(b.Auto.Decisions) != 2 || len(b.Tasks[0].Inputs) != 2 {
@@ -197,7 +207,10 @@ func TestMissionBoardBatchStopsAtReservation(t *testing.T) {
 	if len(b.Auto.Decisions) != 2 || len(b.Tasks[0].Inputs) != 3 {
 		t.Fatal("model return processed another message")
 	}
-	advance(&boardJob{})
+	last := &boardJob{}
+	advance(last)
+	last.finish, last.answer = true, attachAuto
+	advance(last)
 	if b.Auto.Decisions[2].Task != "T1" || len(b.Tasks[0].Inputs) != 4 {
 		t.Fatal("follow-up lost its anchor")
 	}
@@ -225,14 +238,14 @@ func TestMissionBoardAutoGuards(t *testing.T) {
 
 	input.QuoteID = "open"
 	duplicate := MissionSample{ID: "open", itemID: "other"}
-	if r := route("semantic", tasks, base, input, duplicate); r.payload != nil || r.task != "" {
+	if r := route("semantic", tasks, base, input, duplicate); !strings.Contains(string(r.payload), `"quote_missing":true`) || strings.Contains(string(r.payload), `"quote":`) {
 		t.Fatal("non-unique alias accepted")
 	}
 	if r := route("quote", tasks, base, input); r.task != "T" || r.payload != nil {
 		t.Fatal("verified quote failed")
 	}
 	tasks[0].State = "stopped"
-	if r := route("semantic", tasks, base, input); r.payload != nil || r.task != "" {
+	if r := route("semantic", tasks, base, input); len(r.candidates) != 0 || r.task != "" {
 		t.Fatal("stopped task resumed")
 	}
 }
@@ -249,7 +262,7 @@ func TestMissionBoardRouteSafety(t *testing.T) {
 		{"计划 71001 消耗上涨", "a", "", ""},
 		{"计划 71001 与计划 82002", "a", "", ""},
 		{"不是这个问题", "a", "", ""},
-		{"九点开始", "a", "", "a"},
+		{"九点开始", "a", attachAuto, "a"},
 		{"九点开始", "missing", "", ""},
 		{"还是不行", "", `{"action":"review","ref":"","title":"","reason":"指代不明"}`, ""},
 	} {

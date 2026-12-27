@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -40,7 +41,7 @@ func (b *missionBoard) configureWorker(dir string, rule CCRule, c boardChange) e
 		return errBoardConflict
 	}
 	if c.Skill != "" {
-		if _, ok := getBoardSkill(dir, rule.StandID, c.Skill); !ok {
+		if sk, ok := getBoardSkill(dir, rule.StandID, c.Skill); !ok || sk.manual != "" && !c.Takeover {
 			return errBoardConflict
 		}
 	}
@@ -79,15 +80,18 @@ func (b *missionBoard) enqueueTask(t *boardTask) {
 }
 
 type taskWork struct {
-	active   map[string]bool
-	now      time.Time
-	runID    string
-	attempt  int
-	previous string
-	analysis boardAnalysis
-	skill    boardSkill
-	finish   bool
-	result   taskResult
+	instructions string
+	valid        func() bool
+	checkOnly    bool
+	active       map[string]bool
+	now          time.Time
+	runID        string
+	attempt      int
+	previous     string
+	analysis     boardAnalysis
+	skill        boardSkill
+	finish       bool
+	result       taskResult
 }
 
 func (e *Engine) workBoardLocked(ctx context.Context, tx *sql.Tx, b *missionBoard, sub dingconfig.SubscriptionConfig, cc ccBinding, w *taskWork) (*missionBoard, error) {
@@ -135,6 +139,9 @@ func (e *Engine) workBoardLocked(ctx context.Context, tx *sql.Tx, b *missionBoar
 	r := task.Run
 	sk, ok := getBoardSkill(e.store.dataDir, cc.rule.StandID, cfg.Skill)
 	if !ok || r.Skill != cfg.Skill || task.State == "done" || task.State == "stopped" || !e.store.ownsLatestLocked(b, task) {
+		if w.checkOnly {
+			return nil, errBoardConflict
+		}
 		r.Status = "blocked"
 		return persistBoard(ctx, tx, sub.ID, b)
 	}
@@ -143,16 +150,35 @@ func (e *Engine) workBoardLocked(ctx context.Context, tx *sql.Tx, b *missionBoar
 		return nil, err
 	}
 	a := boardAnalysis{TaskID: task.ID}
-	if sk.Key == reviewKey {
+	var instructions string
+	if sk.manual != "" {
+		if !b.takesOver() {
+			return nil, errBoardConflict
+		}
+		rules := []string{cc.stand.Name}
+		for _, doc := range cc.agents {
+			rules = append(rules, doc.Content)
+		}
+		instructions = strings.Join(append(rules, e.cfg.GlobalExecutionRules, sub.ExecutionRules, cc.rule.Prompt, sk.manual), "\n")
+	}
+	if sk.Key == reviewKey || sk.manual != "" {
 		a.profile, err = agentConfigFrom(e.cfg, deriveCCSub(sub, cc), "proxy", e.agents())
 	}
 	if err != nil || a.collect(b, samples) != nil {
+		if w.checkOnly {
+			return nil, errBoardConflict
+		}
 		r.Status = "blocked"
 		return persistBoard(ctx, tx, sub.ID, b)
 	}
 	if w.finish {
-		if !bytes.Equal(a.payload, w.analysis.payload) || routingFingerprint(a.profile) != routingFingerprint(w.analysis.profile) || sk.Key != w.skill.Key {
+		if instructions != w.instructions || !bytes.Equal(a.payload, w.analysis.payload) || routingFingerprint(a.profile) != routingFingerprint(w.analysis.profile) || sk.Key != w.skill.Key {
+			if w.checkOnly {
+				return nil, errBoardConflict
+			}
 			r.Status = "blocked"
+		} else if w.checkOnly {
+			return b, nil
 		} else if w.result.Status == "" {
 			r.Status = "failed"
 		} else {
@@ -178,6 +204,7 @@ func (e *Engine) workBoardLocked(ctx context.Context, tx *sql.Tx, b *missionBoar
 		r.Status = "running"
 		r.Reply = ""
 		r.Due = 0
+		w.instructions = instructions
 		w.skill, w.analysis, w.attempt, w.runID, w.previous = sk, a, r.Attempt, r.ID, r.Summary
 	}
 	return persistBoard(ctx, tx, sub.ID, b)
@@ -281,6 +308,12 @@ func (e *Engine) runTaskWork(parent context.Context, sc boardScope, w *taskWork)
 			}
 		}
 	}()
+	w.valid = func() bool {
+		// Recheck the pinned program and current task after model latency.
+		check := *w
+		check.finish, check.checkOnly = true, true
+		return e.taskStep(ctx, sc, &check) == nil
+	}
 	result, err := e.executeWork(ctx, w)
 	if err == nil && ctx.Err() == nil {
 		w.result = result

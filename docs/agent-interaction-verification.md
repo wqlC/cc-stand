@@ -54,6 +54,11 @@ L3 未验证。实际启用前须核对只读业务权限和数据范围。真�
 
 ## 自动归单（L2）
 
+P8.2 的 TestMissionBoardAutoReplay 用虚构素材验证引用错对象、纠正和进展，10 条全部经模型判断。
+TestMissionBoardAgentSkill 验证继承说明、独立查询、等待和工具换版拒绝。
+TestMissionBoardAgentReplay 使用真实无工具会话和合成只读程序，验证纠正不再次触发查询。
+外部业务查询和发送属于 L3，未使用真实告警执行。
+
 归单写入任务板，已启用自动执行时可排队。L1 覆盖可信引用、冲突、模型协议拒绝、预算、掉电恢复和人工覆盖。
 P8.1 用 TestMissionBoardSemanticContext 检查多编号、长正文、第四候选和隐私隔离，
 TestMissionBoardAutomaticLifecycle 验证执行回传不使并发归单失效，人工关闭仍拒绝旧结果。

@@ -15,7 +15,7 @@ const runStates = {
 }
 interface Run { status: keyof typeof runStates; attempt: number; due_ms?: number; summary?: string; reply?: string; skill: string }
 interface Task { id: string; state: keyof typeof states; title: string; note: string; inputs: Input[]; run?: Run }
-const modes = { off: "手动整理", quote: "只按引用补充", semantic: "引用优先，AI 辅助整理" }
+const modes = { off: "手动整理", quote: "只按引用补充", semantic: "AI 自动整理" }
 type Mode = keyof typeof modes
 interface Decision { input: Input; task?: string; original?: string; reason: string; called_ms?: number }
 interface Board {
@@ -123,7 +123,7 @@ function Automation({ board, save, dirty }: { dirty: (v: boolean) => void; board
     </select>
     <p className="text-xs leading-5 text-text-secondary">{mode === "off" ? "由你创建任务或补充到已有任务，原助手照常工作。" :
       mode === "quote" ? "只在明确引用已有任务的消息时自动补充。首条消息通常需要你手动创建任务。" :
-      "先看引用。没有引用时，AI 会读新消息全文，参考可补充任务的标题、首条消息和最近一次补充。拿不准时留给你确认。每小时最多 12 次，可能产生费用。"}</p>
+      "AI 会结合正文、可核实的引用和已有任务判断归属。拿不准时留给你确认。每小时最多 12 次，可能产生费用。"}</p>
     {mode !== "off" && <p className="text-xs">只整理启用后触发该规则的新消息。有冲突时等你确认，关闭页面后仍会运行。</p>}
     {board.worker?.owner && <p>如要改回手动整理，请先在下方关闭自动执行。</p>}
     {current !== mode && <Button size="sm" onClick={() => save({ op: "automation", mode })}>保存整理方式</Button>}
@@ -176,12 +176,12 @@ function WorkerSettings({ board, save }: { board: Board; save: (body: Change) =>
       <label className="block"><input type="checkbox" checked={takeover} disabled={local} onChange={e => setExclusive(e.target.checked)} /> 按任务独立执行{local && "（业务工具必选）"}</label>
       {takeover ? <>
         <p>原助手不再重复处理这条规则新命中的群消息。无法确定任务或执行失败时，请你手动处理。其他规则和已开始的工作不受影响。</p>
-        {needsRouting && <p role="alert">请先在上方选择按引用或 AI 辅助整理并保存，再选执行工具。</p>}
+        {needsRouting && <p role="alert">请先在上方选择按引用或 AI 自动整理并保存，再选执行工具。</p>}
       </> : <p>原助手照常工作，任务板另外做只读研判。</p>}
       <p>执行材料包含标题、进展、关联消息和上次摘要。每小时最多执行 12 次，超额等待。</p>
       <p className="text-amber-700 dark:text-amber-300">{skill === "review-v1"
         ? "交给代理模型只读研判，可能产生费用。"
-        : "本机程序拥有当前账号权限，仅启用已审查的只读程序。"}</p>
+        : "Agent + 工具会先由 AI 判断是否查询，可能产生费用。只启用已审查的本机只读程序。"}</p>
       <label className="block"><input type="checkbox" checked={follow} onChange={e => setFollow(e.target.checked)} /> 允许按需复查</label>
       <p className="text-xs">只有工具请求时才会在 15 分钟后再查，最多复查 2 次。已有结论就停止。</p>
     </>}
