@@ -132,6 +132,7 @@ func (e *Engine) scanBoards(ctx context.Context) error {
 }
 
 type boardJob struct {
+	cc      ccBinding
 	finish  bool
 	input   boardInput
 	profile dingconfig.AgentConfig
@@ -194,7 +195,7 @@ func (j *boardJob) stepOne(b *missionBoard, samples []MissionSample, profile din
 		if d.Input != j.input || d.Called == 0 || d.Task != "" {
 			return false, errBoardConflict
 		}
-		route := prepareBoardRoute(b, samples, d.Input)
+		route := prepareBoardRoute(j.cc, b, samples, d.Input)
 		if !bytes.Equal(route.payload, j.payload) {
 			return false, errBoardConflict
 		}
@@ -246,7 +247,7 @@ func (j *boardJob) stepOne(b *missionBoard, samples []MissionSample, profile din
 	}
 	j.input = boardInput{next.itemID, next.ID}
 	d := boardDecision{Input: j.input}
-	route := prepareBoardRoute(b, samples, j.input)
+	route := prepareBoardRoute(j.cc, b, samples, j.input)
 	switch {
 	case route.payload == nil:
 		route.commit(b, &d)

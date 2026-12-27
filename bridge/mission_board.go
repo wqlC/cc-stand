@@ -121,6 +121,7 @@ func (e *Engine) accessBoard(ctx context.Context, subID, ccID string, change *bo
 	}
 	if change.job != nil {
 		job := change.job
+		job.cc = b // Rebuild the same scoped input at reservation and commit.
 		if board.Auto == nil || board.Auto.CCID != ccID || !board.Auto.enabled() || ctx.Err() != nil {
 			return nil, errBoardConflict
 		}

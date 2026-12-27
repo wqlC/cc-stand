@@ -1,5 +1,11 @@
 # 智能体核心交互变更验证规范
 
+## Stand 职责与语义归单
+
+- L1 用 TestMissionBoardAutomaticLifecycle 核对指南顺序、交办说明、路径隔离和职责变化后的旧结果拒绝。
+- L2 用 TestMissionBoardStandReplay 将同一条合成消息交给两种职责，期望分别只记录和继续原任务。TestMissionBoardAutoReplay 核对无配置时的关联行为。
+- L3 不改变触发、执行授权或发送策略，历史消息仅做隔离回放，不向真实群投递。
+
 ## P9 进展归单和恢复
 
 - L1 检查 record 不改变运行中的任务、显式复查可重新排队、限流等待、长任务截取、授权撤销和归档恢复。

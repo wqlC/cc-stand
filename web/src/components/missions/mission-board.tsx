@@ -123,7 +123,7 @@ function Automation({ board, save, dirty }: { dirty: (v: boolean) => void; board
     </select>
     <p className="text-xs leading-5 text-text-secondary">{mode === "off" ? "由你创建任务或补充到已有任务，原助手照常工作。" :
       mode === "quote" ? "只在明确引用已有任务的消息时自动补充。首条消息通常需要你手动创建任务。" :
-      "AI 会识别首报和跟进。回执和已有结论只记录，关键补充或明确要求复查才重新排队。每小时最多 12 次，超额自动等待，可能产生费用。"}</p>
+      "AI 根据 Stand 职责和这条 CC 的交办说明判断是否新建或继续任务。只记进展时不会重新执行。每小时最多 12 次，超额自动等待，可能产生费用。"}</p>
     {mode !== "off" && <p className="text-xs">只整理启用后触发该规则的新消息。有冲突时等你确认，关闭页面后仍会运行。</p>}
     {board.worker?.owner && <p>如要改回手动整理，请先在下方关闭自动执行。</p>}
     {current !== mode && <Button size="sm" onClick={() => save({ op: "automation", mode })}>保存整理方式</Button>}
