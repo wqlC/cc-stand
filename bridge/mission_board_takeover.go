@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"time"
 
@@ -41,6 +42,40 @@ func (e *Engine) takeTaskInput(sub dingconfig.SubscriptionConfig, msg platformap
 	return e.store.takeTaskInput(sub, b.rule, msg, guard)
 }
 
+// DWS labels the primary organization as blank for legacy cursors. A matching
+// group ID alone cannot prove an account. Require the current archive binding
+// and a live receipt (history imports do not have one).
+func taskMessageIdentity(ctx context.Context, tx *sql.Tx, sub dingconfig.SubscriptionConfig, msg platformapi.Message) (platformapi.Message, error) {
+	msg = normalizeRoutePlatform(sub, msg)
+	if msg.ID == "" || msg.ConversationID == "" || msg.ConversationID != firstNonEmpty(sub.Source.ConversationID, sub.Source.Target) ||
+		msg.Platform != sub.Platform || msg.AgentSent == platformapi.AgentSentYes {
+		return msg, errBoardConflict
+	}
+	if msg.Profile == sub.Source.Profile {
+		return msg, nil
+	}
+	if msg.Profile != "" || sub.Platform != "dingtalkdws" || sub.Source.Type != "group" {
+		return msg, errBoardConflict
+	}
+	var verified bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM message_streams s
+		JOIN message_bindings b USING(stream_id)
+		JOIN messages m USING(stream_id)
+		JOIN im_receipts r ON r.binding_id=b.binding_id AND r.message_id=m.message_id
+		WHERE s.source_key=? AND b.subscription_id=? AND m.message_id=? AND m.profile=''
+		  AND r.reason='base' AND json_extract(m.payload,'$.conversation_id')=?
+	)`, archiveSource(sub), sub.ID, msg.ID, msg.ConversationID).Scan(&verified)
+	if err != nil {
+		return msg, err
+	}
+	if !verified {
+		return msg, errBoardConflict
+	}
+	msg.Profile = sub.Source.Profile
+	return msg, nil
+}
+
 func (s *Store) takeTaskInput(sub dingconfig.SubscriptionConfig, rule CCRule, msg platformapi.Message, guard *routeBinding) (*InboxItem, bool, error) {
 	version := ccVersion(rule)
 	binding := missionDigest("board-v1", sub.ID, missionEndpointRef(sub), sub.Source.ConversationID, version)
@@ -56,15 +91,15 @@ func (s *Store) takeTaskInput(sub dingconfig.SubscriptionConfig, rule CCRule, ms
 		return nil, false, err
 	}
 	board, err := readBoard(ctx, tx, sub.ID, binding)
+	if err == nil && board.takesOver() {
+		msg, err = taskMessageIdentity(ctx, tx, sub, msg)
+	}
 	tx.Rollback()
 	if err != nil || !board.takesOver() {
 		return nil, false, err
 	}
-	msg = normalizeRoutePlatform(sub, msg)
 	if board.Worker.CCID != rule.ID || board.Worker.Skill == "" || board.Auto == nil || !board.Auto.enabled() ||
-		board.Auto.CCID != rule.ID || (guard != nil && (guard.CCID != rule.ID || guard.Version != version)) ||
-		msg.ID == "" || msg.ConversationID == "" || msg.ConversationID != firstNonEmpty(sub.Source.ConversationID, sub.Source.Target) ||
-		msg.Profile != sub.Source.Profile || msg.Platform != sub.Platform || msg.AgentSent == platformapi.AgentSentYes {
+		board.Auto.CCID != rule.ID || (guard != nil && (guard.CCID != rule.ID || guard.Version != version)) {
 		return nil, false, errBoardConflict
 	}
 	if rule.Takeover {

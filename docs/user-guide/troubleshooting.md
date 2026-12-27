@@ -1,5 +1,12 @@
 # 故障排查
 
+## 任务接管时出现 mission_board_conflict
+
+若日志为 `persist route handoff: mission_board_conflict`，消息可能已经收进本地，尚未进入任务板。
+新版会依据同群同组织的归档和实时接收记录识别钉钉主组织的空标签。明确的身份冲突仍会拦截。
+先核对「任务 → 整理记录」和原始处理记录，避免把旧消息当作新任务再次执行。
+标为「历史接管冲突」的输入需人工确认，创建或补充任务前请核对当前工具是否开启。
+
 ## DWS 未读消息扫描边界警告
 
 `unread conversation scan failed` 中的 `did not observe required boundary message`

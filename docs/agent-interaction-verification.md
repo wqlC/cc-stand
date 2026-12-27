@@ -22,6 +22,10 @@ CC_STAND_WRITER_REPLAY=1 go test -race -tags ccstand_oss ./agent/codex ./bridge 
 
 ## 任务接管（路由 L2，业务副作用 L3）
 
+`TestMissionBoardTakeoverPrimaryProfile` 使用隔离的 DWS 群、组织绑定及真实 SQLite 接收事务，
+覆盖主组织空标签、无实时凭据、异组织和异群拒绝、重复事件、提及重投及领取去重。
+历史恢复只能核对原始输入和处理凭据，不能以真实旧消息自动调用模型、业务程序或发送群消息。
+
 L1 用临时数据库和合成程序覆盖重复提交、已排队消息重投、可信引用、接管切换、晚到结果、
 规则与语义匹配、叠加通道隔离、原助手重跑拒绝和语义路由确认。
 L2 真实 Codex 无工具回放将同一条虚构消息投递两次，得到一次语义新建和一次等待补充的研判，
