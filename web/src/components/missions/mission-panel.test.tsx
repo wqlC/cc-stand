@@ -162,6 +162,36 @@ describe("Mission conversation context", () => {
       { op: "worker", skill: "", follow: false, takeover: false, binding: "v1", revision: 4 })
   })
 
+  it("keeps filters usable while a rerun is pending and after a failed submission", async () => {
+    const worker = { skill: "local@123", follow: false }
+    const run = { status: "waiting", attempt: 1, skill: worker.skill }
+    const task = { id: "T008", state: "waiting", title: "核实结果", inputs: [{ item_id: "i", message_id: "a" }], note: "", run }
+    const tasks = [task, { ...task, id: "T009", title: "跟进任务", state: "open", run: undefined }]
+    vi.mocked(api.get).mockResolvedValue({ binding: "v1", revision: 3, tasks, worker })
+    let fail!: () => void
+    const post = vi.spyOn(api, "post").mockReturnValue(new Promise((_, reject) => {
+      fail = () => reject(new Error("conflict"))
+    }))
+    renderWithQuery(<MissionBoard subscriptionId="b" ccId="cc-1" rows={[]} />)
+    fireEvent.click(await screen.findByText("已暂停 1"))
+    fireEvent.click(screen.getByText("核实结果"))
+    fireEvent.click(screen.getByText("重新执行"))
+    await screen.findByText(/正在提交 T008/)
+    expect(screen.getByText("重新执行")).toBeDisabled()
+    expect(screen.getByText("进行中 1")).toBeEnabled()
+    fireEvent.click(screen.getByText("进行中 1"))
+    expect(screen.getByText("跟进任务")).toBeVisible()
+    fail()
+    await screen.findByRole("alert")
+    expect(screen.getByText("已暂停 1")).toBeEnabled()
+    fireEvent.click(screen.getByText("已暂停 1"))
+    expect(screen.getByText("已暂停 1")).toHaveAttribute("aria-pressed", "true")
+    expect(screen.getByText("重新执行")).toBeDisabled()
+    fireEvent.click(screen.getByText("刷新任务"))
+    await waitFor(() => expect(screen.getByText("重新执行")).toBeEnabled())
+    expect(post).toHaveBeenCalledTimes(1)
+  })
+
   it("shows a paused task once and separates rerunning from changing its status", async () => {
     const worker = { skill: "local@123", follow: true }
     const run = { status: "waiting", attempt: 1, skill: worker.skill, summary: "查询工具不可用" }

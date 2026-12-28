@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Button } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { api } from "@/api/client"
 import { useAppStore } from "@/stores/app-store"
@@ -36,7 +36,8 @@ type Change =
   | { op: "state"; task_id: string; state: Task["state"] }
 
 const field = "w-full min-w-0 max-w-full rounded border border-border bg-surface px-2 py-1"
-const action = "text-primary hover:underline disabled:opacity-50"
+const action = buttonVariants({ variant: "secondary", size: "sm" })
+const link = "cursor-pointer text-primary underline underline-offset-2 hover:opacity-80"
 const active = (task: Task) => task.state === "open" || task.state === "waiting"
 
 export function MissionBoard({ subscriptionId, ccId, rows, ruleName }: { ruleName?: string; subscriptionId: string; ccId: string; rows: Row[] }) {
@@ -71,7 +72,12 @@ export function MissionBoard({ subscriptionId, ccId, rows, ruleName }: { ruleNam
   const board = editing ?? query.data
   const failed = change.isError || query.isError
   const refresh = <button type="button" className={action} disabled={change.isPending || query.isFetching}
-    onClick={() => { setReset(v => v + 1); setSettings(false); change.reset(); setEditing(undefined); void query.refetch() }}>刷新任务</button>
+    onClick={async () => {
+      setReset(v => v + 1)
+      setSettings(false)
+      setEditing(undefined)
+      if ((await query.refetch()).isSuccess && change.isError) change.reset()
+    }}>刷新任务</button>
   if (!board) return query.isError ? <p role="alert">任务读取失败。{refresh}</p> : <p>读取任务…</p>
   const save = (body: Change) => change.mutate({ ...body, binding: board.binding, revision: board.revision })
   const summary = modes[board.auto?.mode ?? "off"] + " · " + (!board.worker?.skill ? "原助手处理" :
@@ -86,7 +92,7 @@ export function MissionBoard({ subscriptionId, ccId, rows, ruleName }: { ruleNam
           if (next) setEditing(board)
           else setEditing(undefined)
         }}>
-          <DialogTrigger asChild><Button size="sm" variant="secondary" disabled={!!editing && !settings || failed}>任务设置</Button></DialogTrigger>
+          <DialogTrigger asChild><Button size="sm" variant="secondary" disabled={change.isPending || !!editing && !settings || failed}>任务设置</Button></DialogTrigger>
           <DialogContent className="overflow-y-auto">
             <DialogTitle>任务设置</DialogTitle>
             <DialogDescription>仅对当前群的「{ruleName || "所选 CC"}」生效。整理和执行分别保存，关闭弹框不会撤销已保存的设置。</DialogDescription>
@@ -104,12 +110,13 @@ export function MissionBoard({ subscriptionId, ccId, rows, ruleName }: { ruleNam
     <div className="flex items-center justify-between gap-2 text-text-muted">
       <span>{editing ? "编辑中，刷新会放弃未保存内容" : "每 10 秒更新"}</span>{refresh}
     </div>
-    {failed && <p role="alert">无法确认最新结果，请刷新核对，避免重复提交。</p>}
-    <fieldset className="min-w-0" disabled={failed || change.isPending}
+    {change.isPending && <p role="status" className="text-primary">{change.variables.op === "run" ? `正在提交 ${change.variables.task_id} 的执行请求…` : "正在保存…"}</p>}
+    {failed && <p role="alert" className="rounded-md bg-destructive-soft p-2 text-destructive">无法确认最新结果，请刷新核对，避免重复提交。仍可筛选查看。</p>}
+    <div className="min-w-0"
       onChangeCapture={e => { if (!(e.target instanceof HTMLSelectElement)) setEditing(board) }}>
       <BoardEditor key={board.binding + ":" + board.revision + ":" + reset} board={board} rows={rows} path={path}
-        filter={filter} setFilter={setFilter} save={save} />
-    </fieldset>
+        filter={filter} setFilter={setFilter} save={save} locked={failed || change.isPending} />
+    </div>
   </div>
 }
 
@@ -148,7 +155,7 @@ function Decisions({ board, select }: { board: Board; select: (id: string) => vo
               <span>{d.reason}</span>
               {d.called_ms && <span className="text-text-muted">AI</span>}
             </div>
-            <button type="button" className={action + " max-w-full truncate"} onClick={() => focus(d.input.item_id)}>查看原始处理记录</button>
+            <button type="button" className={link + " max-w-full truncate"} onClick={() => focus(d.input.item_id)}>查看原始处理记录</button>
             {!d.task && <button type="button" className={action + " ml-2"} onClick={() => select(d.input.message_id)}>手动处理</button>}
           </li>)}
         </ol>
@@ -225,7 +232,7 @@ function TaskResult({ task, board, save, path }: { task: Task; board: Board; sav
       {run.summary && <p className="whitespace-pre-wrap break-words">{run.status === "waiting" ? "上次执行说明（仅自己可见）" : "个人摘要（仅自己可见）"} · {run.summary}</p>}
       {run.reply && ["done", "waiting"].includes(run.status) && task.state !== "stopped" && <>
         <p className="whitespace-pre-wrap break-all">候选群回复 · {run.reply}</p>
-        {report.data ? <button type="button" className={action} onClick={() => focus(report.data.item_id)}>查看审批记录</button>
+        {report.data ? <button type="button" className={link} onClick={() => focus(report.data.item_id)}>查看审批记录</button>
           : <button type="button" className={action} disabled={report.isPending} onClick={() => report.mutate()}>提交回复审批</button>}
         {report.isError && <p role="alert">请核对审批记录、原群扩展发送授权与任务版本。</p>}
       </>}
@@ -233,12 +240,12 @@ function TaskResult({ task, board, save, path }: { task: Task; board: Board; sav
     {paused && <p className="text-text-secondary">不会定时重试。{board.worker?.skill && task.inputs.length
       ? "有新消息需要继续处理时会自动执行，也可以手动执行。"
       : "可添加相关消息，或手动标记为进行中。"}</p>}
-    {active(task) && board.worker?.skill && <button type="button" className={action + " block"} disabled={!busy && !task.inputs.length}
-      onClick={() => save({ op: busy ? "cancel" : "run", task_id: task.id })}>{busy ? "取消执行" : run?.attempt ? "重新执行" : "立即执行"}</button>}
+    {active(task) && board.worker?.skill && <Button variant={busy ? "destructive" : "default"} className="mt-2 w-full" disabled={!busy && !task.inputs.length}
+      onClick={() => save({ op: busy ? "cancel" : "run", task_id: task.id })}>{busy ? "取消执行" : run?.attempt ? "重新执行" : "立即执行"}</Button>}
   </section>
 }
 
-function BoardEditor({ board, rows, save, path, filter, setFilter }: { filter: string; setFilter: (v: string) => void; board: Board; rows: Row[]; save: (body: Change) => void; path: string }) {
+function BoardEditor({ board, rows, save, path, filter, setFilter, locked }: { locked: boolean; filter: string; setFilter: (v: string) => void; board: Board; rows: Row[]; save: (body: Change) => void; path: string }) {
   const focus = useAppStore(s => s.setFocusedInboxId)
   const [message, setMessage] = useState("")
   const [target, setTarget] = useState("")
@@ -269,31 +276,33 @@ function BoardEditor({ board, rows, save, path, filter, setFilter }: { filter: s
         setTarget("")
         setTitle("")
       }} />
-      {missing && !selected && <p>这条消息已归入任务或不再可用。</p>}
-      {available.length ? <>
-        <select className={field} aria-label="待整理消息" value={selected?.message_id ?? ""} onChange={e => setMessage(e.target.value)}>
-          <option value="">选择待整理消息（可手动创建或补充）</option>
-          {available.map((r, index) => <option key={r.message_id} value={r.message_id}>{r.at_ms ? new Date(r.at_ms).toLocaleString() : ""} {r.group} · 消息 {index + 1}</option>)}
-        </select>
-        {input && <>
-          <button type="button" className={action} onClick={() => focus(input.item_id)}>核对所选消息</button>
-          <select className={field} aria-label="目标任务" value={target} onChange={e => setTarget(e.target.value)}>
-            <option value="">新建任务</option>
-            {board.tasks.filter(active).map(t => <option key={t.id} value={t.id}>{t.id} · {t.title}</option>)}
+      <fieldset disabled={locked} className="min-w-0 space-y-2">
+        {missing && !selected && <p>这条消息已归入任务或不再可用。</p>}
+        {available.length ? <>
+          <select className={field} aria-label="待整理消息" value={selected?.message_id ?? ""} onChange={e => setMessage(e.target.value)}>
+            <option value="">选择待整理消息（可手动创建或补充）</option>
+            {available.map((r, index) => <option key={r.message_id} value={r.message_id}>{r.at_ms ? new Date(r.at_ms).toLocaleString() : ""} {r.group} · 消息 {index + 1}</option>)}
           </select>
-          {!target && <input className={field} placeholder="任务名称，如计划 1001 无曝光" aria-label="任务名称" maxLength={80} value={title} onChange={e => setTitle(e.target.value)} />}
-          <button type="button" className={action} disabled={!target && !title.trim()} onClick={() => save(target
-            ? { op: "attach", task_id: target, input }
-            : { op: "create", title: title.trim(), input })}>{target ? "添加到已有任务" : "创建任务"}</button>
-        </>}
-      </> : null}
-      <div role="group" className="flex flex-wrap gap-1 py-1" aria-label="按状态筛选">
-        {filters.map(f => <button type="button" aria-pressed={filter === f} key={f} onClick={() => { setFilter(f); setLimit(50) }}
-          className="rounded-md px-2 py-1 text-text-secondary hover:bg-surface-muted aria-pressed:bg-primary-soft aria-pressed:text-primary">
+          {input && <>
+            <button type="button" className={link} onClick={() => focus(input.item_id)}>核对所选消息</button>
+            <select className={field} aria-label="目标任务" value={target} onChange={e => setTarget(e.target.value)}>
+              <option value="">新建任务</option>
+              {board.tasks.filter(active).map(t => <option key={t.id} value={t.id}>{t.id} · {t.title}</option>)}
+            </select>
+            {!target && <input className={field} placeholder="任务名称，如计划 1001 无曝光" aria-label="任务名称" maxLength={80} value={title} onChange={e => setTitle(e.target.value)} />}
+            <button type="button" className={action} disabled={!target && !title.trim()} onClick={() => save(target
+              ? { op: "attach", task_id: target, input }
+              : { op: "create", title: title.trim(), input })}>{target ? "添加到已有任务" : "创建任务"}</button>
+          </>}
+        </> : null}
+      </fieldset>
+      <div role="group" className="grid grid-cols-[repeat(auto-fit,minmax(5.75rem,1fr))] gap-1.5 py-1" aria-label="按状态筛选">
+        {filters.map(f => <Button size="sm" variant={filter === f ? "default" : "secondary"} aria-pressed={filter === f} key={f} onClick={() => { setFilter(f); setLimit(50) }}
+          className="h-8 px-1 tabular-nums focus-visible:ring-2 focus-visible:ring-primary">
           {f} {board.tasks.filter(t => matches(t, f)).length}
-        </button>)}
+        </Button>)}
       </div>
-      <div className="space-y-2">
+      <fieldset className="min-w-0 space-y-2" disabled={locked}>
         {!tasks.length && <p className="rounded-lg border border-dashed border-border p-4 text-text-muted">
           {board.tasks.length ? "该状态下暂无任务" : available.length ? "还没有任务。从上方选择一条消息创建任务。" : "暂无任务。触发本规则的新消息可在这里整理，点击「任务设置」选择自动整理方式。"}
         </p>}
@@ -307,7 +316,7 @@ function BoardEditor({ board, rows, save, path, filter, setFilter }: { filter: s
             </summary>
             <TaskResult task={t} board={board} save={save} path={path} />
             {progress.get(t.id)?.map(d => <div className="text-text-muted" key={d.input.message_id}>
-              {d.reason} <button type="button" className={action} onClick={() => focus(d.input.item_id)}>查看进展原文</button>
+              {d.reason} <button type="button" className={link} onClick={() => focus(d.input.item_id)}>查看进展原文</button>
             </div>)}
             <strong>关联消息 · 按加入顺序</strong>
             <ol className="space-y-2 border-l border-border pl-2">
@@ -316,7 +325,7 @@ function BoardEditor({ board, rows, save, path, filter, setFilter }: { filter: s
                 const decision = decisions.get(i.message_id)
                 return <li key={i.message_id}>
                   <div className="flex justify-between gap-2">
-                    <button type="button" className={action} onClick={() => focus(i.item_id)}>
+                    <button type="button" className={link} onClick={() => focus(i.item_id)}>
                       {index ? "补充消息" : "最初消息"} {at ? new Date(at).toLocaleString() : index + 1} · 查看原记录
                     </button>
                     {active(t) && <button type="button" className={action + " shrink-0"} onClick={() => save({ op: "detach", task_id: t.id, input: i })}>移出任务</button>}
@@ -326,16 +335,16 @@ function BoardEditor({ board, rows, save, path, filter, setFilter }: { filter: s
               })}
             </ol>
             {active(t) ? <TaskNote task={t} save={save} board={board} path={path} /> : <p className="whitespace-pre-wrap break-all">{t.note}</p>}
-            <div className="flex flex-wrap gap-3">
+            <div className="flex flex-wrap gap-2 border-t border-border pt-2">
               {(Object.keys(states) as Task["state"][]).filter(state => state !== t.state && (active(t) || state === "open")).map(state =>
-                <button type="button" className={action} key={state} onClick={() => save({ op: "state", task_id: t.id, state })}>
+                <button type="button" className={state === "stopped" ? buttonVariants({ variant: "destructive", size: "sm" }) : action} key={state} onClick={() => save({ op: "state", task_id: t.id, state })}>
                   {{ open: "标记为进行中", waiting: "暂停任务", done: "标记完成", stopped: "停止记录" }[state]}
                 </button>)}
             </div>
           </details>
         ))}
         {tasks.length > limit && <button type="button" className={action} onClick={() => setLimit(limit + 50)}>查看更多任务</button>}
-      </div>
+      </fieldset>
     </div>
   )
 }
@@ -377,7 +386,7 @@ function TaskNote({ task, save, board, path }: { task: Task; save: (body: Change
         : confirm ? <>
           <p>将本任务标题、已保存进展和 {task.inputs.length} 条消息正文交给当前 CC 的代理模型，可能产生费用。仅整理材料，不查业务系统。</p>
           <button type="button" className={action} onClick={analyze}>确认分析</button>
-          <button type="button" className="ml-3" onClick={() => setConfirm(false)}>取消</button>
+          <button type="button" className={action + " ml-2"} onClick={() => setConfirm(false)}>取消</button>
         </> : <button type="button" className={action} disabled={note !== task.note || !task.inputs.length || task.inputs.length > 30} onClick={() => setConfirm(true)}>只读分析</button>}
       {error && <p role="alert">{error}</p>}
       {summary && <>
