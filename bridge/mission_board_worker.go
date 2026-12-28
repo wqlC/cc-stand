@@ -192,6 +192,7 @@ func (e *Engine) workBoardLocked(ctx context.Context, tx *sql.Tx, b *missionBoar
 			return b, nil
 		} else if w.result.Status == "" {
 			r.Status = "failed"
+			task.History = append(task.History, taskReport{At: now, Skill: r.Skill, Status: r.Status})
 		} else {
 			r.Summary = w.result.Summary
 			r.Reply = w.result.Reply
@@ -208,6 +209,7 @@ func (e *Engine) workBoardLocked(ctx context.Context, tx *sql.Tx, b *missionBoar
 			if r.Status == "waiting" {
 				task.State = "waiting"
 			}
+			task.History = append(task.History, taskReport{At: now, Skill: r.Skill, Status: r.Status, Summary: r.Summary})
 		}
 	} else {
 		cfg.Calls = append(cfg.Calls, now)

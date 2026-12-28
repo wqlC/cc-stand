@@ -24,12 +24,21 @@ type missionBoard struct {
 }
 
 type boardTask struct {
-	ID     string       `json:"id"`
-	Title  string       `json:"title"`
-	State  string       `json:"state"`
-	Note   string       `json:"note"`
-	Inputs []boardInput `json:"inputs"`
-	Run    *taskRun     `json:"run,omitempty"`
+	ID      string       `json:"id"`
+	Title   string       `json:"title"`
+	State   string       `json:"state"`
+	Note    string       `json:"note"`
+	Inputs  []boardInput `json:"inputs"`
+	Run     *taskRun     `json:"run,omitempty"`
+	History []taskReport `json:"history,omitempty"`
+}
+
+// Owner-only snapshots. Never include a sendable reply or a live run token.
+type taskReport struct {
+	At      int64  `json:"at_ms,omitempty"` // Completion time, unknown for legacy reports.
+	Skill   string `json:"skill"`
+	Status  string `json:"status"`
+	Summary string `json:"summary,omitempty"`
 }
 
 type boardInput struct {
@@ -237,6 +246,13 @@ func readBoard(ctx context.Context, tx *sql.Tx, subID, binding string) (*mission
 	}
 	if board.Binding != binding || board.Revision < 1 || board.Tasks == nil {
 		return nil, errBoardConflict
+	}
+	for i := range board.Tasks {
+		t := &board.Tasks[i]
+		if r := t.Run; len(t.History) == 0 && r != nil && r.Summary != "" {
+			// Old runs could carry a previous summary while retrying.
+			t.History = []taskReport{{Skill: r.Skill, Status: "legacy", Summary: r.Summary}}
+		}
 	}
 	return &board, nil
 }

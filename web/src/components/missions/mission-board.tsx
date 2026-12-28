@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
+import { OperatorMarkdown } from "@/components/ui/operator-markdown"
 import { api } from "@/api/client"
 import { useAppStore } from "@/stores/app-store"
 
@@ -14,7 +15,8 @@ const runStates = {
   blocked: "已阻止，请检查工具版本、任务材料以及消息是否在开启独立执行后收到",
 }
 interface Run { status: keyof typeof runStates; attempt: number; due_ms?: number; summary?: string; reply?: string; skill: string }
-interface Task { id: string; state: keyof typeof states; title: string; note: string; inputs: Input[]; run?: Run }
+interface ReportEntry { at_ms?: number; skill: string; status: keyof typeof runStates | "legacy"; summary?: string }
+interface Task { history?: ReportEntry[]; id: string; state: keyof typeof states; title: string; note: string; inputs: Input[]; run?: Run }
 const modes = { off: "手动整理", quote: "只按引用补充", semantic: "AI 自动整理" }
 type Mode = keyof typeof modes
 interface Decision { passive?: boolean; input: Input; task?: string; original?: string; reason: string; called_ms?: number }
@@ -212,6 +214,40 @@ function WorkerSettings({ board, save }: { board: Board; save: (body: Change) =>
   </section>
 }
 
+function Report({ text }: { text: string }) {
+  const [expanded, setExpanded] = useState(false)
+  const long = text.length > 160 || text.split("\n").length > 5
+  return <>
+    <div className={long && !expanded ? "max-h-40 overflow-y-auto" : undefined}>
+      <OperatorMarkdown text={text} />
+    </div>
+    {long && <button type="button" className={link} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+      {expanded ? "收起报告" : "查看完整排查报告"}
+    </button>}
+  </>
+}
+
+function TaskHistory({ history }: { history: ReportEntry[] }) {
+  const [open, setOpen] = useState(false)
+  return <details className="border-t border-border pt-2" onToggle={e => setOpen(e.currentTarget.open)}>
+    <summary className="cursor-pointer font-medium">排查历史（{history.length}）</summary>
+    {open && <ol className="mt-2 space-y-2">
+      {history.slice().reverse().map((entry, i) => (
+        <li key={history.length - i}>
+          <details className="rounded-md bg-surface-muted p-2" open={i === 0}>
+            <summary className="cursor-pointer">
+              {entry.at_ms ? new Date(entry.at_ms).toLocaleString() : "升级前保留的报告"}
+              {" · "}{entry.status === "legacy" ? "时间未知" : entry.status === "scheduled" ? "已申请复查" : entry.status === "waiting" ? "当时已暂停" : runStates[entry.status]}
+            </summary>
+            <p className="mt-1 text-text-muted">{entry.skill === "review-v1" ? "只读研判" : entry.skill.split("@")[0]} · 仅自己可见</p>
+            {entry.summary && <OperatorMarkdown text={entry.summary} />}
+          </details>
+        </li>
+      ))}
+    </ol>}
+  </details>
+}
+
 function TaskResult({ task, board, save, path }: { task: Task; board: Board; save: (body: Change) => void; path: string }) {
   const run = task.run
   const focus = useAppStore(s => s.setFocusedInboxId)
@@ -224,12 +260,15 @@ function TaskResult({ task, board, save, path }: { task: Task; board: Board; sav
   })
   const busy = run && ["running", "scheduled", "queued"].includes(run.status)
   const paused = task.state === "waiting"
-  if (!run && !board.worker?.skill && !paused) return null
-  return <section className="my-2 space-y-1 rounded border border-border p-2">
+  const currentReport = run && ["done", "waiting", "scheduled"].includes(run.status) ? run.summary : undefined
+  if (!run && !paused && !(active(task) && board.worker?.skill)) return null
+  return <section className="my-2 min-w-0 space-y-2">
     {run && <>
-      <strong>{run.skill === "review-v1" ? "只读研判" : run.skill.split("@")[0]} · {runStates[run.status]}</strong>
+      {currentReport ? <div className="flex justify-between gap-2">
+        <strong>最近排查结果</strong><span className="text-text-muted">仅自己可见</span>
+      </div> : <p className="text-text-secondary">{runStates[run.status]}</p>}
       {run.status === "scheduled" && run.due_ms && <p>下次复查 {new Date(run.due_ms).toLocaleString()}</p>}
-      {run.summary && <p className="whitespace-pre-wrap break-words">{run.status === "waiting" ? "上次执行说明（仅自己可见）" : "个人摘要（仅自己可见）"} · {run.summary}</p>}
+      {currentReport && <Report text={currentReport} />}
       {run.reply && ["done", "waiting"].includes(run.status) && task.state !== "stopped" && <>
         <p className="whitespace-pre-wrap break-all">候选群回复 · {run.reply}</p>
         {report.data ? <button type="button" className={link} onClick={() => focus(report.data.item_id)}>查看审批记录</button>
@@ -237,11 +276,12 @@ function TaskResult({ task, board, save, path }: { task: Task; board: Board; sav
         {report.isError && <p role="alert">请核对审批记录、原群扩展发送授权与任务版本。</p>}
       </>}
     </>}
+    {!currentReport && !!task.history?.length && <p className="text-text-secondary">上次记录可在下方「排查历史」查看。</p>}
     {paused && <p className="text-text-secondary">不会定时重试。{board.worker?.skill && task.inputs.length
       ? "有新消息需要继续处理时会自动执行，也可以手动执行。"
       : "可添加相关消息，或手动标记为进行中。"}</p>}
     {active(task) && board.worker?.skill && <Button variant={busy ? "destructive" : "default"} className="mt-2 w-full" disabled={!busy && !task.inputs.length}
-      onClick={() => save({ op: busy ? "cancel" : "run", task_id: task.id })}>{busy ? "取消执行" : run?.attempt ? "重新执行" : "立即执行"}</Button>}
+      onClick={() => save({ op: busy ? "cancel" : "run", task_id: task.id })}>{busy ? "取消执行" : run?.attempt || task.history?.length ? "重新执行" : "立即执行"}</Button>}
   </section>
 }
 
@@ -310,37 +350,51 @@ function BoardEditor({ board, rows, save, path, filter, setFilter, locked }: { l
           <details key={t.id} className="group/card space-y-2 rounded-lg border border-border p-3">
             <summary className="cursor-pointer break-words">
               <span className="text-sm font-semibold">{t.title}</span>
-              <span className="mt-1 block text-text-secondary">{t.id} · {states[t.state]} · {t.inputs.length} 条消息{t.state === "open" && t.run && " · " + runStates[t.run.status]}</span>
+              <span className="mt-1 block text-text-secondary">{t.id} · {states[t.state]} · {t.inputs.length + (progress.get(t.id)?.length ?? 0)} 条消息{t.state === "open" && t.run && " · " + runStates[t.run.status]}</span>
               {t.state === "waiting" && <span className="mt-1 block text-amber-700 dark:text-amber-400 group-open/card:hidden">不会定时重试 · 展开查看详情</span>}
-              {(t.run?.summary || t.note) && <span className="mt-1 line-clamp-2 group-open/card:hidden break-all text-text-muted">{t.run?.summary || t.note}</span>}
             </summary>
             <TaskResult task={t} board={board} save={save} path={path} />
-            {progress.get(t.id)?.map(d => <div className="text-text-muted" key={d.input.message_id}>
-              {d.reason} <button type="button" className={link} onClick={() => focus(d.input.item_id)}>查看进展原文</button>
-            </div>)}
-            <strong>关联消息 · 按加入顺序</strong>
-            <ol className="space-y-2 border-l border-border pl-2">
-              {t.inputs.map((i, index) => {
-                const at = byID.get(i.message_id)?.at_ms
-                const decision = decisions.get(i.message_id)
-                return <li key={i.message_id}>
-                  <div className="flex justify-between gap-2">
-                    <button type="button" className={link} onClick={() => focus(i.item_id)}>
-                      {index ? "补充消息" : "最初消息"} {at ? new Date(at).toLocaleString() : index + 1} · 查看原记录
-                    </button>
-                    {active(t) && <button type="button" className={action + " shrink-0"} onClick={() => save({ op: "detach", task_id: t.id, input: i })}>移出任务</button>}
+            {active(t) ? <div className="flex flex-wrap items-start gap-2">
+              <Button size="sm" variant="secondary" onClick={() => save({ op: "state", task_id: t.id, state: "done" })}>标记完成</Button>
+              <details className="min-w-0 flex-1 open:basis-full">
+                <summary className={action}>更多操作</summary>
+                <div className="mt-2 space-y-2 rounded-md bg-surface-muted p-2">
+                  <strong>补充排查信息</strong>
+                  <TaskNote task={t} save={save} board={board} path={path} />
+                  <div className="flex flex-wrap gap-2 border-t border-border pt-2">
+                    <Button size="sm" variant="secondary" onClick={() => save({ op: "state", task_id: t.id, state: t.state === "waiting" ? "open" : "waiting" })}>
+                      {t.state === "waiting" ? "标记为进行中" : "暂停任务"}
+                    </Button>
+                    <Button size="sm" variant="destructive" onClick={() => save({ op: "state", task_id: t.id, state: "stopped" })}>停止跟踪</Button>
                   </div>
-                  {decision && <p className="text-text-muted">{decision.called_ms ? "AI 判断记录" : "整理依据"} · {decision.reason}</p>}
-                </li>
-              })}
-            </ol>
-            {active(t) ? <TaskNote task={t} save={save} board={board} path={path} /> : <p className="whitespace-pre-wrap break-all">{t.note}</p>}
-            <div className="flex flex-wrap gap-2 border-t border-border pt-2">
-              {(Object.keys(states) as Task["state"][]).filter(state => state !== t.state && (active(t) || state === "open")).map(state =>
-                <button type="button" className={state === "stopped" ? buttonVariants({ variant: "destructive", size: "sm" }) : action} key={state} onClick={() => save({ op: "state", task_id: t.id, state })}>
-                  {{ open: "标记为进行中", waiting: "暂停任务", done: "标记完成", stopped: "停止记录" }[state]}
-                </button>)}
-            </div>
+                </div>
+              </details>
+            </div> : <>
+              {t.note && <p className="whitespace-pre-wrap break-words">{t.note}</p>}
+              <Button size="sm" variant="secondary" onClick={() => save({ op: "state", task_id: t.id, state: "open" })}>重新打开任务</Button>
+            </>}
+            <details className="border-t border-border pt-2">
+              <summary className="cursor-pointer font-medium">关联消息（{t.inputs.length + (progress.get(t.id)?.length ?? 0)}）</summary>
+              {progress.get(t.id)?.map(d => <div className="text-text-muted" key={d.input.message_id}>
+                {d.reason} <button type="button" className={link} onClick={() => focus(d.input.item_id)}>查看进展原文</button>
+              </div>)}
+              <ol className="mt-2 space-y-2 border-l border-border pl-2">
+                {t.inputs.map((i, index) => {
+                  const at = byID.get(i.message_id)?.at_ms
+                  const decision = decisions.get(i.message_id)
+                  return <li key={i.message_id}>
+                    <div className="flex justify-between gap-2">
+                      <button type="button" className={link} onClick={() => focus(i.item_id)}>
+                        {index ? "补充消息" : "最初消息"} {at ? new Date(at).toLocaleString() : index + 1} · 查看原记录
+                      </button>
+                      {active(t) && <button type="button" className={action + " shrink-0"} onClick={() => save({ op: "detach", task_id: t.id, input: i })}>移出任务</button>}
+                    </div>
+                    {decision && <p className="text-text-muted">{decision.called_ms ? "AI 判断记录" : "整理依据"} · {decision.reason}</p>}
+                  </li>
+                })}
+              </ol>
+            </details>
+            {!!t.history?.length && <TaskHistory history={t.history} />}
           </details>
         ))}
         {tasks.length > limit && <button type="button" className={action} onClick={() => setLimit(limit + 50)}>查看更多任务</button>}
@@ -378,9 +432,9 @@ function TaskNote({ task, save, board, path }: { task: Task; save: (body: Change
     }
   }
   return <>
-    <textarea className={field} aria-label="任务进展" placeholder="记录已查内容和下一步" maxLength={1000} value={note} onChange={e => { setNote(e.target.value); setConfirm(false) }} />
+    <textarea className={field} aria-label="任务进展" placeholder="写下已核实的信息和下一步建议" maxLength={1000} value={note} onChange={e => { setNote(e.target.value); setConfirm(false) }} />
     <button type="button" className={action} disabled={note === task.note} onClick={() => save({ op: "note", task_id: task.id, note })}>保存进展</button>
-    {note !== task.note && <p>进展未保存，其他更改会丢弃本次编辑。</p>}
+    {note !== task.note && <p>保存后保留历史报告，更新的信息会用于下次排查。</p>}
     <div className="my-1 rounded bg-surface p-1">
       {busy ? <button type="button" className={action} onClick={() => current.current?.abort()}>取消分析</button>
         : confirm ? <>
@@ -390,7 +444,7 @@ function TaskNote({ task, save, board, path }: { task: Task; save: (body: Change
         </> : <button type="button" className={action} disabled={note !== task.note || !task.inputs.length || task.inputs.length > 30} onClick={() => setConfirm(true)}>只读分析</button>}
       {error && <p role="alert">{error}</p>}
       {summary && <>
-        <p className="whitespace-pre-wrap break-all">模型建议（未保存） · {summary}</p>
+        <p>模型建议（未保存）</p><OperatorMarkdown text={summary} />
         <button type="button" className={action} onClick={() => setNote(summary)}>替换编辑框内容</button>
       </>}
     </div>

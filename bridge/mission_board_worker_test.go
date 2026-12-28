@@ -135,6 +135,15 @@ esac
 	if b.Tasks[0].Run.Attempt != 3 || b.Tasks[0].State != "waiting" || claim(time.Now().Add(time.Hour)).runID != "" {
 		t.Fatal("unbounded followup")
 	}
+	history := b.Tasks[0].History
+	if len(history) != 3 || history[0].Status != "scheduled" || history[2].Status != "waiting" || history[2].At == 0 ||
+		len(b.Tasks[1].History) != 1 || b.Tasks[1].History[0].Summary != "private B" {
+		t.Fatal("expected separate reports for each task and follow-up")
+	}
+	edit(boardChange{Op: "note", TaskID: a, Note: "new evidence"})
+	if task := read().Tasks[0]; task.Run != nil || len(task.History) != 3 || task.History[0].Summary != "private A" {
+		t.Fatal("note must invalidate the reply but preserve prior reports")
+	}
 	edit(boardChange{Op: "attach", TaskID: a, Input: put("c")})
 	old := claim(time.Now())
 	edit(boardChange{Op: "cancel", TaskID: a})
@@ -142,6 +151,9 @@ esac
 	old.result = taskResult{Status: "done", Summary: "stale"}
 	if err := e.taskStep(ctx, sc, old); err != errBoardConflict || read().Tasks[0].Run.Status != "cancelled" {
 		t.Fatal("stale return")
+	}
+	if len(read().Tasks[0].History) != 3 {
+		t.Fatal("stale result entered history")
 	}
 	edit(boardChange{Op: "run", TaskID: a})
 	lost := claim(time.Now())
@@ -166,6 +178,9 @@ esac
 	}
 	if claim(time.Now()).runID != "" || read().Tasks[0].Run.Status != "blocked" {
 		t.Fatal("skill substitution")
+	}
+	if len(read().Tasks[0].History) != 4 {
+		t.Fatal("expected one more report after rerun")
 	}
 }
 

@@ -13,6 +13,40 @@ import (
 	platformapi "github.com/alibaba/cc-stand/platform"
 )
 
+func TestMissionBoardLegacyReport(t *testing.T) {
+	e, sub, _, _, _ := newMissionFlowTestEngine(t)
+	ctx := t.Context()
+	b := &missionBoard{Binding: "legacy", Tasks: []boardTask{{
+		ID: "T1", State: "waiting", Inputs: []boardInput{{"i", "m"}},
+		Run: &taskRun{Skill: "lookup", Status: "waiting", Summary: "old result", Reply: "old draft"},
+	}}}
+	for _, op := range []string{"detach", "note"} {
+		tx, err := e.store.db.db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = persistBoard(ctx, tx, sub.ID, b); err != nil {
+			t.Fatal(err)
+		}
+		tx, err = e.store.db.db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err = readBoard(ctx, tx, sub.ID, "legacy")
+		tx.Rollback()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = b.apply(boardChange{Op: op, TaskID: "T1", Input: boardInput{"i", "m"}, Note: "note"}); err != nil {
+			t.Fatal(err)
+		}
+		task := b.Tasks[0]
+		if task.Run != nil || len(task.History) != 1 || task.History[0].Summary != "old result" || task.History[0].At != 0 {
+			t.Fatal("lost or duplicated legacy result")
+		}
+	}
+}
+
 func TestMissionBoardIsolationAndRecovery(t *testing.T) {
 	e, sub, _, _, _ := newMissionFlowTestEngine(t)
 	sub.Source = dingconfig.SourceConfig{Type: "group", Target: "g", Profile: "p"}

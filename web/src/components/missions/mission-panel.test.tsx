@@ -57,6 +57,8 @@ describe("Mission conversation context", () => {
     expect(screen.getByText(/0 条待确认/)).toBeVisible()
     expect(screen.queryByText("之前的告警")).toBeNull()
     fireEvent.click(screen.getByText(/T1 · 进行中/))
+    expect(screen.getByText("查看进展原文")).not.toBeVisible()
+    fireEvent.click(screen.getByText("关联消息（2）"))
     expect(screen.getByText("查看进展原文")).toBeVisible()
     fireEvent.click(screen.getByText("历史任务 1"))
     expect(screen.getByText("之前的告警")).toBeVisible()
@@ -71,6 +73,7 @@ describe("Mission conversation context", () => {
     fireEvent.click(await screen.findByText("进行中 1"))
     expect(screen.queryByText("点击")).toBeNull()
     fireEvent.click(screen.getByText("曝光"))
+    fireEvent.click(screen.getByText("更多操作"))
     fireEvent.change(screen.getByLabelText("任务进展"), { target: { value: "保留草稿" } })
     client.setQueryData(["private-mission-board", "/api/missions/assist?subscription_id=b&cc_id=cc-1"], { ...board, revision: 4 })
     await screen.findByText(/编辑中/)
@@ -201,13 +204,52 @@ describe("Mission conversation context", () => {
     const post = vi.spyOn(api, "post").mockResolvedValue({ ...board, revision: 4 })
     renderWithQuery(<MissionBoard subscriptionId="b" ccId="cc-1" rows={[]} />)
     fireEvent.click(await screen.findByText("T008 · 已暂停 · 1 条消息"))
-    expect(screen.getByText(/上次执行说明.*查询工具不可用/)).toBeVisible()
+    expect(screen.getByText("查询工具不可用")).toBeVisible()
     expect(screen.getByText(/不会定时重试。/)).toBeVisible()
+    expect(screen.getByText("标记完成")).toBeVisible()
+    expect(screen.getByText("标记为进行中")).not.toBeVisible()
+    fireEvent.click(screen.getByText("更多操作"))
     expect(screen.getByText("标记为进行中")).toBeVisible()
+    expect(screen.getByText("停止跟踪")).toBeVisible()
     expect(post).not.toHaveBeenCalled()
     fireEvent.click(screen.getByText("重新执行"))
     await waitFor(() => expect(post).toHaveBeenCalledWith("/api/missions/assist?subscription_id=b&cc_id=cc-1",
       { op: "run", task_id: "T008", binding: "v1", revision: 3 }))
+  })
+
+  it("renders safe Markdown and keeps old reports read-only after a rerun", async () => {
+    const summary = "**已恢复** [详情](https://example.test/a)\n\n| 项目 | 数量 |\n|---|---|\n|差异|0|\n\n![图](https://example.test/pixel) [危险](javascript:alert)\n\n" + "补充说明".repeat(45)
+    const run = { status: "done", skill: "local@1", attempt: 1, summary }
+    const history = [{ status: "legacy", skill: run.skill, summary: "**上次结论**" }, { ...run, at_ms: 1234567890123 }]
+    const task = { id: "T01", title: "排查", state: "open", note: "", inputs: [], run, history }
+    vi.mocked(api.get).mockResolvedValue({ binding: "v1", revision: 1, tasks: [task] })
+    const post = vi.spyOn(api, "post")
+    const { container } = renderWithQuery(<MissionBoard subscriptionId="b" ccId="cc-1" rows={[]} />)
+    fireEvent.click(await screen.findByText("排查"))
+    fireEvent.click(screen.getByText("查看完整排查报告"))
+    expect(screen.getByText("已恢复").tagName).toBe("STRONG")
+    expect(screen.getByRole("table")).toBeVisible()
+    expect(screen.getByRole("link", { name: "详情" })).toHaveAttribute("href", "https://example.test/a")
+    expect(container.querySelectorAll("img,script,a")).toHaveLength(1)
+    expect(screen.queryByText("上次结论")).toBeNull()
+    fireEvent.click(screen.getByText("排查历史（2）"))
+    fireEvent.click(await screen.findByText(/升级前保留的报告/))
+    expect(screen.getByText("上次结论")).toBeVisible()
+    expect(screen.queryByText("提交回复审批")).toBeNull()
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  it("does not present the previous report as the result of a running task", async () => {
+    const run = { status: "running", skill: "local@1", attempt: 1, summary: "上一轮的结论" }
+    const history = [{ ...run, status: "done", at_ms: 1234567890123 }]
+    const task = { id: "T01", title: "复核", state: "open", note: "", inputs: [], run, history }
+    vi.mocked(api.get).mockResolvedValue({ binding: "v1", revision: 4, tasks: [task] })
+    renderWithQuery(<MissionBoard subscriptionId="b" ccId="cc-1" rows={[]} />)
+    fireEvent.click(await screen.findByText("复核"))
+    expect(screen.queryByText("上一轮的结论")).toBeNull()
+    expect(screen.getByText(/上次记录可在下方/)).toBeVisible()
+    fireEvent.click(screen.getByText("排查历史（1）"))
+    expect(await screen.findByText("上一轮的结论")).toBeVisible()
   })
 
   it("opts into a pinned program and requests approval by task key only", async () => {
@@ -231,7 +273,7 @@ describe("Mission conversation context", () => {
     fireEvent.click(screen.getByText("确认按任务独立执行"))
     fireEvent.click(await screen.findByText(/T004.*已有结果/))
     expect(post).toHaveBeenCalledWith(path, { op: "worker", ...worker, takeover: true, binding: "v1", revision: 2 })
-    expect(screen.getByText(/个人摘要.*合成私密数据/)).toBeVisible()
+    expect(screen.getByText("合成私密数据")).toBeVisible()
     expect(screen.getByText(/公开回复/)).toBeVisible()
     fireEvent.click(screen.getByText("提交回复审批"))
     await screen.findByText("查看审批记录")
@@ -245,6 +287,8 @@ describe("Mission conversation context", () => {
     const post = vi.spyOn(api, "post").mockResolvedValue({ summary: "合成摘要" })
     renderWithQuery(<MissionBoard subscriptionId="b" ccId="cc-1" rows={[]} />)
     fireEvent.click(await screen.findByText(/T003.*进行中/))
+    expect(screen.getByText("只读分析")).not.toBeVisible()
+    fireEvent.click(screen.getByText("更多操作"))
     fireEvent.click(screen.getByText("只读分析"))
     expect(post).not.toHaveBeenCalled()
     fireEvent.click(screen.getByText("确认分析"))
@@ -281,6 +325,7 @@ describe("Mission conversation context", () => {
     fireEvent.click(screen.getByText("添加到已有任务"))
     fireEvent.click(await screen.findByText(/T001.*进行中.*2 条/))
     expect(post).toHaveBeenCalledWith(path, { binding: "v1", revision: 1, op: "attach", task_id: task.id, input: next })
+    fireEvent.click(screen.getByText("更多操作"))
     fireEvent.change(screen.getByLabelText("任务进展"), { target: { value: "等截图" } })
     fireEvent.click(screen.getByText("保存进展"))
     expect(await screen.findByRole("alert")).toHaveTextContent("刷新核对")
