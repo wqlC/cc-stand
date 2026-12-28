@@ -7,9 +7,9 @@ import { useAppStore } from "@/stores/app-store"
 
 interface Input { item_id: string; message_id: string }
 interface Row { item_id?: string; message_id: string; group?: string; at_ms?: number }
-const states = { open: "进行中", waiting: "等待补充", done: "已完成", stopped: "已停止" }
+const states = { open: "进行中", waiting: "已暂停", done: "已完成", stopped: "已停止" }
 const runStates = {
-  queued: "排队中", running: "执行中", scheduled: "等待复查", waiting: "等待补充", done: "已有结果",
+  queued: "排队中", running: "执行中", scheduled: "等待复查", waiting: "上次执行未完成", done: "已有结果",
   cancelled: "已取消", interrupted: "已中断，请核对后再运行", failed: "执行失败，请核对程序或模型",
   blocked: "已阻止，请检查工具版本、任务材料以及消息是否在开启独立执行后收到",
 }
@@ -216,12 +216,13 @@ function TaskResult({ task, board, save, path }: { task: Task; board: Board; sav
     onSuccess: data => focus(data.item_id),
   })
   const busy = run && ["running", "scheduled", "queued"].includes(run.status)
-  if (!run && !board.worker?.skill) return null
+  const paused = task.state === "waiting"
+  if (!run && !board.worker?.skill && !paused) return null
   return <section className="my-2 space-y-1 rounded border border-border p-2">
     {run && <>
       <strong>{run.skill === "review-v1" ? "只读研判" : run.skill.split("@")[0]} · {runStates[run.status]}</strong>
       {run.status === "scheduled" && run.due_ms && <p>下次复查 {new Date(run.due_ms).toLocaleString()}</p>}
-      {run.summary && <p className="whitespace-pre-wrap break-all">个人摘要（仅自己可见） · {run.summary}</p>}
+      {run.summary && <p className="whitespace-pre-wrap break-words">{run.status === "waiting" ? "上次执行说明（仅自己可见）" : "个人摘要（仅自己可见）"} · {run.summary}</p>}
       {run.reply && ["done", "waiting"].includes(run.status) && task.state !== "stopped" && <>
         <p className="whitespace-pre-wrap break-all">候选群回复 · {run.reply}</p>
         {report.data ? <button type="button" className={action} onClick={() => focus(report.data.item_id)}>查看审批记录</button>
@@ -229,8 +230,11 @@ function TaskResult({ task, board, save, path }: { task: Task; board: Board; sav
         {report.isError && <p role="alert">请核对审批记录、原群扩展发送授权与任务版本。</p>}
       </>}
     </>}
+    {paused && <p className="text-text-secondary">不会定时重试。{board.worker?.skill && task.inputs.length
+      ? "有新消息需要继续处理时会自动执行，也可以手动执行。"
+      : "可添加相关消息，或手动标记为进行中。"}</p>}
     {active(task) && board.worker?.skill && <button type="button" className={action + " block"} disabled={!busy && !task.inputs.length}
-      onClick={() => save({ op: busy ? "cancel" : "run", task_id: task.id })}>{busy ? "取消执行" : "立即执行"}</button>}
+      onClick={() => save({ op: busy ? "cancel" : "run", task_id: task.id })}>{busy ? "取消执行" : run?.attempt ? "重新执行" : "立即执行"}</button>}
   </section>
 }
 
@@ -297,7 +301,8 @@ function BoardEditor({ board, rows, save, path, filter, setFilter }: { filter: s
           <details key={t.id} className="group/card space-y-2 rounded-lg border border-border p-3">
             <summary className="cursor-pointer break-words">
               <span className="text-sm font-semibold">{t.title}</span>
-              <span className="mt-1 block text-text-secondary">{t.id} · {states[t.state]} · {t.inputs.length} 条消息{t.run && " · " + runStates[t.run.status]}</span>
+              <span className="mt-1 block text-text-secondary">{t.id} · {states[t.state]} · {t.inputs.length} 条消息{t.state === "open" && t.run && " · " + runStates[t.run.status]}</span>
+              {t.state === "waiting" && <span className="mt-1 block text-amber-700 dark:text-amber-400 group-open/card:hidden">不会定时重试 · 展开查看详情</span>}
               {(t.run?.summary || t.note) && <span className="mt-1 line-clamp-2 group-open/card:hidden break-all text-text-muted">{t.run?.summary || t.note}</span>}
             </summary>
             <TaskResult task={t} board={board} save={save} path={path} />
@@ -324,7 +329,7 @@ function BoardEditor({ board, rows, save, path, filter, setFilter }: { filter: s
             <div className="flex flex-wrap gap-3">
               {(Object.keys(states) as Task["state"][]).filter(state => state !== t.state && (active(t) || state === "open")).map(state =>
                 <button type="button" className={action} key={state} onClick={() => save({ op: "state", task_id: t.id, state })}>
-                  {{ open: "恢复", waiting: "等待补充", done: "完成", stopped: "停止记录" }[state]}
+                  {{ open: "标记为进行中", waiting: "暂停任务", done: "标记完成", stopped: "停止记录" }[state]}
                 </button>)}
             </div>
           </details>

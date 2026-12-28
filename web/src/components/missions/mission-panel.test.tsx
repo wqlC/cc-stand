@@ -162,6 +162,24 @@ describe("Mission conversation context", () => {
       { op: "worker", skill: "", follow: false, takeover: false, binding: "v1", revision: 4 })
   })
 
+  it("shows a paused task once and separates rerunning from changing its status", async () => {
+    const worker = { skill: "local@123", follow: true }
+    const run = { status: "waiting", attempt: 1, skill: worker.skill, summary: "查询工具不可用" }
+    const task = { id: "T008", state: "waiting", title: "核实结果", inputs: [{ item_id: "i", message_id: "a" }], note: "", run }
+    const board = { binding: "v1", revision: 3, tasks: [task], worker }
+    vi.mocked(api.get).mockResolvedValue(board)
+    const post = vi.spyOn(api, "post").mockResolvedValue({ ...board, revision: 4 })
+    renderWithQuery(<MissionBoard subscriptionId="b" ccId="cc-1" rows={[]} />)
+    fireEvent.click(await screen.findByText("T008 · 已暂停 · 1 条消息"))
+    expect(screen.getByText(/上次执行说明.*查询工具不可用/)).toBeVisible()
+    expect(screen.getByText(/不会定时重试。/)).toBeVisible()
+    expect(screen.getByText("标记为进行中")).toBeVisible()
+    expect(post).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText("重新执行"))
+    await waitFor(() => expect(post).toHaveBeenCalledWith("/api/missions/assist?subscription_id=b&cc_id=cc-1",
+      { op: "run", task_id: "T008", binding: "v1", revision: 3 }))
+  })
+
   it("opts into a pinned program and requests approval by task key only", async () => {
     const path = "/api/missions/assist?subscription_id=b&cc_id=cc-1"
     const board = { binding: "v1", revision: 2, auto: { mode: "semantic" }, tasks: [], skills: [{ key: "local@123", name: "local" }] }

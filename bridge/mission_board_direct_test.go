@@ -11,6 +11,24 @@ import (
 	"testing"
 )
 
+func TestMissionBoardDirectToolEnvironment(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fixture")
+	}
+	t.Setenv("CC_STAND_TEST_PRIVATE", "not-for-tools")
+	t.Setenv("PATH", "/untrusted")
+	r := &skillRun{dir: t.TempDir()}
+	out, err := r.run(t.Context(), "/bin/sh", []string{"-c", `test -z "$CC_STAND_TEST_PRIVATE" && printf %s "$PATH"`}, nil)
+	if err != nil || string(out) != filepath.Join(os.Getenv("HOME"), ".local/bin")+":/usr/bin:/bin:/usr/sbin" {
+		t.Fatalf("unexpected tool environment: %v", err)
+	}
+	if runtime.GOOS == "darwin" {
+		if _, err := r.run(t.Context(), "/bin/sh", []string{"-c", "command -v ioreg"}, nil); err != nil {
+			t.Fatalf("system utility unavailable: %v", err)
+		}
+	}
+}
+
 func TestMissionBoardDirectSkill(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX fixture")

@@ -241,7 +241,8 @@ func (r *skillRun) run(ctx context.Context, bin string, args []string, stdin []b
 	}
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = r.dir
-	cmd.Env = []string{"HOME=" + home, "PATH=" + filepath.Join(home, ".local/bin") + ":/usr/bin:/bin", "LANG=en_US.UTF-8", "PYTHONNOUSERSITE=1", "PYTHONDONTWRITEBYTECODE=1"}
+	// macOS authentication helpers may use ioreg. Keep the PATH explicit.
+	cmd.Env = []string{"HOME=" + home, "PATH=" + filepath.Join(home, ".local/bin") + ":/usr/bin:/bin:/usr/sbin", "LANG=en_US.UTF-8", "PYTHONNOUSERSITE=1", "PYTHONDONTWRITEBYTECODE=1"}
 	cmd.Stdin = bytes.NewReader(stdin)
 	var out taskOutput
 	out.limit = 8 << 20
