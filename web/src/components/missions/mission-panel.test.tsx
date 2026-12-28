@@ -114,6 +114,7 @@ describe("Mission conversation context", () => {
     expect(mode).toHaveValue("off")
     fireEvent.change(mode, { target: { value: "semantic" } })
     expect(screen.getByText(/每小时最多 12 次/)).toBeVisible()
+    expect(screen.getByText(/CC 决定关注哪些消息/)).toHaveTextContent("业务归属由执行助手核实")
     expect(post).not.toHaveBeenCalled()
     fireEvent.click(screen.getByText("保存整理方式"))
     await screen.findByText("当前由原助手处理")

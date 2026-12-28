@@ -103,8 +103,8 @@ func TestMissionBoardAutomaticLifecycle(t *testing.T) {
 		}
 		return &stubAgent{behaviors: []stubBehavior{{respond: func(prompt string) string {
 			for _, part := range []string{"项目助手", "仅处理本组交办", `"responsibilities":["团队约定","本助手职责"]`} {
-				if !strings.Contains(prompt, part) {
-					t.Errorf("missing current Stand context: %q", part)
+				if strings.Contains(prompt, part) {
+					t.Errorf("business context leaked: %q", part)
 				}
 			}
 			if strings.Contains(prompt, "secret") || strings.Contains(prompt, sub.ID) {
@@ -198,12 +198,6 @@ func TestMissionBoardAutomaticLifecycle(t *testing.T) {
 	job.finish = true
 	job.answer = attachAuto
 	request.Revision = claimed.Revision
-	binding := e.ccs.byCC["cc"]
-	binding.agents = []tree.Doc{{Content: "职责已调整"}}
-	e.ccs.byCC["cc"] = binding
-	if _, err = e.missionBoard(ctx, sub.ID, "cc", &request); err != errBoardConflict {
-		t.Fatal("decision made under old duties accepted")
-	}
 	edit(boardChange{Op: "automation", Mode: "off"})
 	if _, err = e.missionBoard(ctx, sub.ID, "cc", &request); err != errBoardConflict {
 		t.Fatal("late result accepted")
@@ -265,7 +259,7 @@ func TestMissionBoardAutoGuards(t *testing.T) {
 	input := MissionSample{ID: "b", itemID: "ib", Text: "支付网关刚恢复", AtMS: 4}
 	task := boardTask{ID: "T", Title: "支付网关", State: "waiting", Inputs: []boardInput{{"ia", "a"}}}
 	route := func(mode string, tasks []boardTask, samples ...MissionSample) boardRoute {
-		return prepareBoardRoute(ccBinding{}, &missionBoard{Auto: &boardAutomation{Mode: mode}, Tasks: tasks}, samples, boardInput{"ib", "b"})
+		return prepareBoardRoute(&missionBoard{Auto: &boardAutomation{Mode: mode}, Tasks: tasks}, samples, boardInput{"ib", "b"})
 	}
 	tasks := []boardTask{task}
 	if r := route("quote", tasks, base, input); r.payload != nil || r.task != "" {
@@ -311,7 +305,7 @@ func TestMissionBoardRouteSafety(t *testing.T) {
 		{"还是不行", "", `{"action":"review","ref":"","title":"","reason":"指代不明"}`, ""},
 	} {
 		samples := []MissionSample{{ID: "a", itemID: "ia", Text: "计划 71001 无曝光"}, {ID: "x", itemID: "ix", Text: tc.text, QuoteID: tc.quote}}
-		route := prepareBoardRoute(ccBinding{}, b, samples, boardInput{"ix", "x"})
+		route := prepareBoardRoute(b, samples, boardInput{"ix", "x"})
 		if route.payload != nil {
 			route.classify(tc.raw)
 		}
@@ -348,7 +342,7 @@ func TestMissionBoardSemanticContext(t *testing.T) {
 			MissionSample{ID: "j" + id, itemID: "ij" + id, Text: "最近补充" + id})
 	}
 	b.Tasks[4].State = "stopped"
-	r := prepareBoardRoute(ccBinding{}, b, samples, boardInput{"ix", "x"})
+	r := prepareBoardRoute(b, samples, boardInput{"ix", "x"})
 	var data struct {
 		Message    string
 		Candidates []autoCandidate
@@ -363,9 +357,22 @@ func TestMissionBoardSemanticContext(t *testing.T) {
 	}
 	for _, text := range []string{"嗯", "这个还是一样", "昨晚开始告警，服务不可用"} {
 		samples[0].Text = text
-		if prepareBoardRoute(ccBinding{}, b, samples, boardInput{"ix", "x"}).payload == nil {
+		if prepareBoardRoute(b, samples, boardInput{"ix", "x"}).payload == nil {
 			t.Fatal("text blocked before classification")
 		}
+	}
+}
+
+func TestMissionBoardNoBusinessFilter(t *testing.T) {
+	if strings.Contains(autoSchema, `"ignore"`) {
+		t.Fatal("classifier cannot discard CC input")
+	}
+	r := boardRoute{}
+	r.classify(`{"action":"ignore","ref":"","title":"","reason":"outside scope"}`)
+	b, d := &missionBoard{}, &boardDecision{}
+	r.commit(b, d)
+	if d.Passive || d.Task != "" || d.Reason == "" || len(b.Tasks) != 0 {
+		t.Fatal("unsupported action must remain unresolved")
 	}
 }
 
@@ -377,7 +384,7 @@ func TestMissionBoardProgressDoesNotRestart(t *testing.T) {
 	}}
 	rows := []MissionSample{{ID: "a", itemID: "a", Text: "首报", AtMS: 1}, {ID: "b", itemID: "b", Text: "排查结论", AtMS: 2}}
 	d := boardDecision{Input: boardInput{"b", "b"}}
-	r := prepareBoardRoute(ccBinding{}, b, rows, d.Input)
+	r := prepareBoardRoute(b, rows, d.Input)
 	if len(r.candidates) != 1 || r.candidates[0].task != "live" {
 		t.Fatal("stale candidate blocks new input")
 	}
@@ -388,7 +395,7 @@ func TestMissionBoardProgressDoesNotRestart(t *testing.T) {
 		t.Fatal("receipt changed execution")
 	}
 	rows = append(rows, MissionSample{ID: "c", itemID: "c", Text: "请复查", QuoteID: "b", AtMS: 3})
-	r = prepareBoardRoute(ccBinding{}, b, rows, boardInput{"c", "c"})
+	r = prepareBoardRoute(b, rows, boardInput{"c", "c"})
 	if !strings.Contains(string(r.payload), `"quote_ref":"C1"`) {
 		t.Fatal("lost progress quote")
 	}
@@ -398,7 +405,7 @@ func TestMissionBoardProgressDoesNotRestart(t *testing.T) {
 		t.Fatal("explicit recheck not queued")
 	}
 	rows = append(rows, MissionSample{ID: "d", itemID: "d", Text: "这个", QuoteID: "old", AtMS: 4})
-	if r := prepareBoardRoute(ccBinding{}, b, rows, boardInput{"d", "d"}); r.payload != nil {
+	if r := prepareBoardRoute(b, rows, boardInput{"d", "d"}); r.payload != nil {
 		t.Fatal("missing quoted task must stay uncertain")
 	}
 }
@@ -433,7 +440,7 @@ func TestMissionBoardHistoryKeepsProcessing(t *testing.T) {
 	if j.input.MessageID != "next" || !strings.Contains(string(j.payload), `"quote_ref":"C1"`) || !strings.Contains(string(j.payload), `"earlier_tasks_omitted"`) {
 		t.Fatal("history stopped progress or lost quote")
 	}
-	j.answer = `{"action":"ignore","ref":"","title":"","reason":"无关"}`
+	j.answer = `{"action":"record","ref":"C1","title":"","reason":"收到回执"}`
 	j.finish = true
 	advance()
 	if !b.Auto.Decisions[1001].Passive {

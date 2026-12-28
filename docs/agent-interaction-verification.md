@@ -2,8 +2,8 @@
 
 ## Stand 职责与语义归单
 
-- L1 用 TestMissionBoardAutomaticLifecycle 核对指南顺序、交办说明、路径隔离和职责变化后的旧结果拒绝。
-- L2 用 TestMissionBoardStandReplay 将同一条合成消息交给两种职责，期望分别只记录和继续原任务。TestMissionBoardAutoReplay 核对无配置时的关联行为。
+- L1 用 TestMissionBoardAutomaticLifecycle 验证归单输入不包含工作指南、交办说明、助手名称或路径。TestMissionBoardNoBusinessFilter 验证旧 ignore 输出不能丢弃消息。
+- L2 用 TestMissionBoardAutoReplay 核对缺少业务归属信息的新问题能建单。只在隔离任务板验证归单，不能以归单结果推断实际业务执行成功。
 - L3 不改变触发、执行授权或发送策略，历史消息仅做隔离回放，不向真实群投递。
 
 ## P9 进展归单和恢复
